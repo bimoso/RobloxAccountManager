@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,11 +19,105 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.onChromeProgress.mockResolvedValue(() => undefined);
   mocks.onWayfernProgress.mockResolvedValue(() => undefined);
+  mocks.cancelLogin.mockResolvedValue(undefined);
   mocks.validateCookie.mockImplementation(async (cookie: string) => ({
     ok: true,
     username: `user-${cookie}`,
     userId: `id-${cookie}`,
   }));
+});
+
+describe('AddAccountModal manual browser dialog', () => {
+  function start() {
+    fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión con Roblox' }));
+  }
+
+  it('only shows actual download progress and lets the user retry after closing the browser', async () => {
+    let finish!: (result: unknown) => void;
+    mocks.openLogin.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<AddAccountModal open onClose={vi.fn()} onAdd={vi.fn()} />);
+    const progress = mocks.onWayfernProgress.mock.calls[0][0];
+    act(() => progress({ stage: 'downloading', percent: 40 }));
+    expect(screen.queryByRole('status')).toBeNull();
+    start();
+    expect(screen.getByRole('status')).toHaveTextContent('Preparando el navegador');
+    expect(screen.queryByText(/0%/)).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Cookie(s)' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Iniciar sesión' }), { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Iniciar sesión' })).toHaveAttribute('aria-selected', 'true');
+    act(() => progress({ stage: 'downloading', percent: 51.7 }));
+    expect(screen.getByRole('status')).toHaveTextContent('52%');
+    act(() => progress({ stage: 'extracting' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Instalando');
+    act(() => progress({ stage: 'ready' }));
+    expect(screen.getByRole('status')).toHaveTextContent('ventana de Roblox');
+    await act(async () => finish({ success: false, error: 'Login window closed' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Se cerró la ventana');
+    expect(screen.getByRole('button', { name: 'Volver a intentar' })).toBeEnabled();
+    expect(mocks.cancelLogin).not.toHaveBeenCalled();
+  });
+
+  it.each(['Escape', 'backdrop', 'button', 'unmount'])('cancels once on %s and ignores late results', async (mode) => {
+    let finish!: (result: unknown) => void;
+    mocks.openLogin.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const onClose = vi.fn();
+    const onAdd = vi.fn();
+    const view = render(<AddAccountModal open onClose={onClose} onAdd={onAdd} />);
+    start();
+    if (mode === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+    if (mode === 'backdrop') fireEvent.click(screen.getByRole('dialog').parentElement!);
+    if (mode === 'button') fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    view.unmount();
+    expect(mocks.cancelLogin).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ success: true, username: 'test', cookie: 'dummy' }));
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(mode === 'unmount' ? 0 : 1);
+  });
+
+  it('does not allow a closed dialog to reset the next one', async () => {
+    let finish!: (result: unknown) => void;
+    mocks.openLogin.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    mocks.openLogin.mockReturnValueOnce(new Promise(() => {}));
+    const onAdd = vi.fn();
+    const onClose = vi.fn();
+    const modal = (open: boolean) => <AddAccountModal open={open} onAdd={onAdd} onClose={onClose} />;
+    const view = render(modal(true));
+    start();
+    view.rerender(modal(false));
+    expect(mocks.cancelLogin).toHaveBeenCalledTimes(1);
+    view.rerender(modal(true));
+    start();
+    await act(async () => finish({ success: true, username: 'test', cookie: 'dummy' }));
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('status')).toHaveTextContent('Preparando');
+  });
+
+  it('unblocks after inactivity and protects a new attempt from the old response', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (result: unknown) => void;
+      mocks.openLogin.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      mocks.openLogin.mockReturnValueOnce(new Promise(() => {}));
+      const onClose = vi.fn();
+      render(<AddAccountModal open onClose={onClose} onAdd={vi.fn()} />);
+      start();
+      act(() => vi.advanceTimersByTime(60_000));
+      act(() => mocks.onWayfernProgress.mock.calls[0][0]({ stage: 'ready' }));
+      act(() => vi.advanceTimersByTime(5 * 60_000));
+      expect(mocks.cancelLogin).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(mocks.cancelLogin).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent('no respondió');
+      fireEvent.click(screen.getByRole('button', { name: 'Volver a intentar' }));
+      await act(async () => finish({ success: false, error: 'old error' }));
+      expect(screen.getByRole('status')).toHaveTextContent('Preparando');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('AddAccountModal unified cookie flow', () => {

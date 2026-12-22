@@ -149,16 +149,11 @@ export function searchAccounts(accounts: Account[], query: string): Account[] {
   if (normalized.length === 0) {
     return [...accounts];
   }
-  return accounts.filter((account) => {
-    const nickname = (account.nickname ?? '').toLowerCase();
-    const username = (account.username ?? '').toLowerCase();
-    const userId = (account.userId ?? '').toLowerCase();
-    return (
-      nickname.includes(normalized) ||
-      username.includes(normalized) ||
-      userId.includes(normalized)
-    );
-  });
+  return accounts.filter((account) =>
+    (account.nickname ?? '').toLowerCase().includes(normalized) ||
+    (account.username ?? '').toLowerCase().includes(normalized) ||
+    (account.userId ?? '').toLowerCase().includes(normalized),
+  );
 }
 
 /**
@@ -305,13 +300,16 @@ export function setSort(sort: AccountSort): void {
   setPersisted(PERSISTENCE_KEYS.accountsSort, sort);
 }
 
+// Reuse the locale rules across comparisons, including across roster updates.
+const nameOrder = new Intl.Collator(undefined, { sensitivity: 'base' });
+
 /**
  * Orders accounts for display. Pure: returns a fresh array, never mutates
  * `accounts`.
  *
  * - `manual` → the store's current order untouched (drag-reorder).
- * - `name` → case-insensitive `localeCompare` of the card's display name.
- * - `lastUsed` → most recent first; never-used accounts (`null`) last.
+ * - `name` → case-insensitive comparison of the card's display name.
+ * - `lastUsed` → most recent first, missing or invalid dates last.
  *
  * @param accounts - The accounts to order.
  * @param sort - The selected ordering.
@@ -321,15 +319,17 @@ export function sortAccounts(accounts: Account[], sort: AccountSort): Account[] 
     return [...accounts];
   }
 
-  const sorted = [...accounts];
   if (sort === 'name') {
-    sorted.sort((a, b) => displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base' }));
-    return sorted;
+    return [...accounts].sort((a, b) => nameOrder.compare(displayName(a), displayName(b)));
   }
 
-  // `lastUsed`: descending by timestamp, nulls (never used) at the end.
-  const stamp = (value: string | null): number =>
-    value === null ? Number.NEGATIVE_INFINITY : new Date(value).getTime();
-  sorted.sort((a, b) => stamp(b.lastUsed) - stamp(a.lastUsed));
-  return sorted;
+  // Parse each timestamp once. Ties preserve the original order, even for
+  // legacy entries without a usable date.
+  return accounts
+    .map((account) => {
+      const time = account.lastUsed ? Date.parse(account.lastUsed) : NaN;
+      return { account, time: Number.isFinite(time) ? time : -Infinity };
+    })
+    .sort((a, b) => a.time === b.time ? 0 : b.time - a.time)
+    .map(({ account }) => account);
 }

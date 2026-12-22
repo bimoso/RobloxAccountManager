@@ -10,6 +10,7 @@
 // byte-for-byte what it always was).
 
 import type { LogEntry } from '@/stores/logStore';
+import { findMatches, type LogMatch } from '@/lib/logSearch';
 
 /** Message shown when there are no session-log entries. */
 export const EMPTY_LOG_MESSAGE = 'No log entries yet.';
@@ -64,8 +65,9 @@ export interface LogLineParts {
 export function logLineParts(entry: LogEntry): LogLineParts {
   const at = new Date(entry.ts);
   const timestamp =
-    at.toLocaleTimeString('en-GB', { hour12: false }) +
-    '.' +
+    String(at.getHours()).padStart(2, '0') + ':' +
+    String(at.getMinutes()).padStart(2, '0') + ':' +
+    String(at.getSeconds()).padStart(2, '0') + '.' +
     String(at.getMilliseconds()).padStart(3, '0');
   const source = String(entry.category ?? '').toUpperCase();
   const meta = entry.meta ?? {};
@@ -80,6 +82,34 @@ export function logLineParts(entry: LogEntry): LogLineParts {
 
 /** Format one log entry into a single flat console line (used for copying). */
 export function formatLogLine(entry: LogEntry): string {
-  const { timestamp, source, message } = logLineParts(entry);
+  return formatLogParts(logLineParts(entry));
+}
+
+/** Reuse the displayed cells when copying the filtered log. */
+export function formatLogParts({ timestamp, source, message }: LogLineParts): string {
   return `${timestamp}  ${source.padEnd(7)} ${message}`;
+}
+
+/** Positions shared by the result counter and the highlighted cells. */
+export interface LogHits {
+  readonly timestamp: LogMatch[];
+  readonly source: LogMatch[];
+  readonly message: LogMatch[];
+  readonly count: number;
+}
+
+/** Cache one query at a time. Appending a row only searches the new cells. */
+export function createLogMatcher(query: string) {
+  if (!query) return null;
+  const cache = new WeakMap<LogLineParts, LogHits>();
+  return (parts: LogLineParts): LogHits => {
+    const cached = cache.get(parts);
+    if (cached) return cached;
+    const timestamp = findMatches(parts.timestamp, query);
+    const source = findMatches(parts.source, query);
+    const message = findMatches(parts.message, query);
+    const hits = { timestamp, source, message, count: timestamp.length + source.length + message.length };
+    cache.set(parts, hits);
+    return hits;
+  };
 }

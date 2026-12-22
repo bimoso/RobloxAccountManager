@@ -157,6 +157,11 @@
   -webkit-line-clamp: 2;
 }
 
+/* A search hit can be below the two-line preview. Only expand its message. */
+.logs-row__msg:has(.log-hl-active) {
+  -webkit-line-clamp: unset;
+}
+
 .logs-row__sev {
   display: inline-block;
   min-width: 34px;

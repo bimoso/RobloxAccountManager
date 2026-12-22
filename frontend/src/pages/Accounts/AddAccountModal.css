@@ -78,6 +78,11 @@
   flex: 0 0 auto;
 }
 
+.addacc .acc-seg__tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .acc-seg__copy {
   display: flex;
   min-width: 0;

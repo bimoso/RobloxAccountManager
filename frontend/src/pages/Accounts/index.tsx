@@ -59,6 +59,7 @@ import { identityStyle } from '@/lib/identity';
 import { useAccountStore } from '@/stores/accountStore';
 import { useInspectorStore } from '@/stores/inspectorStore';
 import { useShellStore } from '@/stores/shellStore';
+import { useToastStore } from '@/stores/toastStore';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { Account, AccountFilter, AccountSort, AccountsView } from '@/types/models';
 import { AccountCard, AccountRow } from './AccountCard';
@@ -156,6 +157,25 @@ function baseId(selKey: string): string {
   return hash === -1 ? selKey : selKey.slice(0, hash);
 }
 
+/** Keep new arrivals at the end and ignore records removed during the drag. */
+function applyVisibleOrder(
+  visible: Account[],
+  keys: string[],
+  keyFor: (account: Account) => string,
+): Account[] {
+  const remaining = new Map<string, Account>();
+  for (const account of visible) remaining.set(keyFor(account), account);
+  const ordered: Account[] = [];
+  for (const key of keys) {
+    const account = remaining.get(key);
+    if (!account) continue;
+    ordered.push(account);
+    remaining.delete(key);
+  }
+  for (const account of remaining.values()) ordered.push(account);
+  return ordered;
+}
+
 /**
  * The Accounts page: the app's flagship rack.
  *
@@ -239,9 +259,10 @@ export function Accounts({
     overKey: string | null;
   } | null>(null);
 
-  const [confirmDialog, setConfirmDialog] = useState<{ open: boolean; message: string }>({
+  const [confirmDialog, setConfirmDialog] = useState({
     open: false,
     message: '',
+    single: false,
   });
   const confirmResolverRef = useRef<((value: boolean) => void) | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -315,9 +336,15 @@ export function Accounts({
     [selKeyOf],
   );
 
+  // A search only removes rows. Typing must not repeat the sort or change
+  // the relative order of ties in the filtered roster.
+  const orderedAccounts = useMemo(() => {
+    const filtered = filter === 'all' ? sourceAccounts : filterAccounts(sourceAccounts, filter);
+    return sort === 'manual' ? filtered : sortAccounts(filtered, sort);
+  }, [sourceAccounts, filter, sort]);
   const visibleAccounts = useMemo(
-    () => sortAccounts(searchAccounts(filterAccounts(sourceAccounts, filter), query), sort),
-    [sourceAccounts, filter, query, sort],
+    () => query.trim() ? searchAccounts(orderedAccounts, query) : orderedAccounts,
+    [orderedAccounts, query],
   );
   const state = useMemo(
     () => listState(sourceAccounts.length, visibleAccounts.length),
@@ -326,18 +353,10 @@ export function Accounts({
 
   // During a drag, render the cards in the live-reordered order; otherwise use
   // the normal filtered/searched list.
-  const displayAccounts = useMemo(() => {
-    if (!orderKeys) return visibleAccounts;
-    const byKey = new Map(visibleAccounts.map((account) => [keyFor(account), account]));
-    const ordered = orderKeys
-      .map((key) => byKey.get(key))
-      .filter((account): account is Account => account !== undefined);
-    // Append any visible account missing from the live order (defensive).
-    for (const account of visibleAccounts) {
-      if (!orderKeys.includes(keyFor(account))) ordered.push(account);
-    }
-    return ordered;
-  }, [orderKeys, visibleAccounts, keyFor]);
+  const displayAccounts = useMemo(
+    () => orderKeys ? applyVisibleOrder(visibleAccounts, orderKeys, keyFor) : visibleAccounts,
+    [orderKeys, visibleAccounts, keyFor],
+  );
 
   const draggedAccount = useMemo(
     () =>
@@ -453,19 +472,56 @@ export function Accounts({
     resolve?.(value);
   }, []);
 
+  useEffect(() => {
+    if (confirmDialog.open && (!pageActive || state !== 'has-items')) settleConfirm(false);
+  }, [confirmDialog.open, pageActive, settleConfirm, state]);
+
+  const requestDelete = useCallback((message: string, single = false): Promise<boolean> => {
+    if (confirmResolverRef.current) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      confirmResolverRef.current = resolve;
+      setConfirmDialog({ open: true, message, single });
+    });
+  }, []);
+
+  const handleRemove = useCallback(async (account: Account): Promise<void> => {
+    const name = account.nickname?.trim()
+      ? `${displayName(account)} (@${account.username})`
+      : `@${account.username}`;
+    if (!await requestDelete(t('accounts.removeConfirm', { name }), true)) return;
+
+    // The removal API identifies one record by id only. Never guess between
+    // legacy duplicates or remove a replacement after the dialog opened.
+    const store = useAccountStore.getState();
+    const matches = store.accounts.filter((entry) => entry.id === account.id);
+    if (!account.id || matches.length !== 1 || matches[0].userId !== account.userId) {
+      useToastStore.getState().showError(t('accounts.removeAmbiguous'));
+      return;
+    }
+    try {
+      await store.remove(account.id);
+    } catch {
+      // The IPC wrapper already reported the failure. Keep the selection.
+      return;
+    }
+    setSelectedIds((current) => {
+      if (!current.has(account.id)) return current;
+      const remaining = new Set(current);
+      remaining.delete(account.id);
+      if (!remaining.size) setSelectionMode(false);
+      return remaining;
+    });
+    useToastStore.getState().showSuccess(t('accounts.removedOne', { name }));
+  }, [requestDelete, t]);
+
   const handleDeleteSelected = useCallback(async (): Promise<void> => {
     // Map selection keys to unique backend ids (duplicates collapse to one).
     const ids = [...new Set([...selectedIds].map(baseId))];
-    const result = await confirmBulkDelete(ids, (message) => {
-      setConfirmDialog({ open: true, message });
-      return new Promise<boolean>((resolve) => {
-        confirmResolverRef.current = resolve;
-      });
-    });
+    const result = await confirmBulkDelete(ids, requestDelete);
     if (result) {
       exitSelectionMode();
     }
-  }, [selectedIds, confirmBulkDelete, exitSelectionMode]);
+  }, [selectedIds, confirmBulkDelete, exitSelectionMode, requestDelete]);
 
   const runBulk = useCallback(
     (action?: (accounts: Account[]) => void): void => {
@@ -578,13 +634,17 @@ export function Accounts({
   // new order is persisted on release. Works identically for a table row and a
   // grid tile. Disabled during selection mode so the two gestures never
   // conflict.
-  // The two validity modes are stable *sorts*, not simple filters. Allowing a
-  // manual cross-group reorder while one is active would make the clone land
-  // and then snap back as the sort is reapplied, so keep those views explicitly
-  // read-only until the user returns to an unsorted filter.
-  const reorderLockedByFilter = filter === 'valid-first' || filter === 'invalid-first';
+  // An automatic order would immediately undo the drop on screen while
+  // silently changing the user's saved manual order.
+  const reorderLocked = sort !== 'manual' || filter === 'valid-first' || filter === 'invalid-first';
+  const dragDescription = sort !== 'manual'
+    ? t('accounts.drag.sorted')
+    : t(reorderLocked ? 'accounts.drag.autoOrder' : 'accounts.drag.reorderable');
+  const dragTitle = reorderLocked
+    ? t(sort !== 'manual' ? 'accounts.drag.manualHint' : 'accounts.drag.lockedTitle')
+    : undefined;
   const dragEnabled =
-    !selectionMode && !reorderLockedByFilter && dragKey === null && !dragSettling;
+    !selectionMode && !reorderLocked && dragKey === null && !dragSettling;
 
   const setOrder = useCallback((next: string[] | null): void => {
     orderKeysRef.current = next;
@@ -630,28 +690,21 @@ export function Accounts({
 
   const commitOrder = useCallback(
     (finalOrder: string[]): void => {
-      const originalKeys = visibleAccounts.map((account) => keyFor(account));
-      if (!finalOrder.some((key, index) => key !== originalKeys[index])) return;
+      const queue = applyVisibleOrder(visibleAccounts, finalOrder, keyFor);
+      if (queue.every((account, index) => account === visibleAccounts[index])) return;
 
       // Map the reordered *occurrences* back to the complete store order. IDs
       // are not sufficient here: legacy data may contain distinct records with
       // the same id, and an id Set would accidentally treat a hidden duplicate
       // as visible. Object identity is stable across filter/search derivation,
       // so only the exact visible records have their slots replaced.
-      const visibleByKey = new Map(
-        visibleAccounts.map((account) => [keyFor(account), account] as const),
-      );
       const visibleSet = new Set(visibleAccounts);
-      const queue = finalOrder
-        .map((key) => visibleByKey.get(key))
-        .filter((account): account is Account => account !== undefined);
       let queueIndex = 0;
       const newIds = accounts.map((account) => {
         if (!visibleSet.has(account)) return account.id;
         return (queue[queueIndex++] ?? account).id;
       });
-      const currentIds = accounts.map((account) => account.id);
-      if (newIds.every((id, index) => id === currentIds[index])) return;
+      if (newIds.every((id, index) => id === accounts[index].id)) return;
       void applyReorderedIds(newIds).catch(() => {
         /* The optimistic store rolls back; the global toast owns the error. */
       });
@@ -697,20 +750,20 @@ export function Accounts({
       const from = previous.indexOf(d.key);
       const to = previous.indexOf(overKey);
       if (from < 0 || to < 0 || from === to) return;
-      const nextOrder = [...previous];
-      nextOrder.splice(from, 1);
-      nextOrder.splice(to, 0, d.key);
-
       // The legacy reorder IPC transports ids, not per-record keys. It can
       // safely consume duplicate ids by occurrence, but cannot encode an
       // inversion between two records that share the same id. Preserve their
       // relative order so every accepted visual destination is persistable and
       // the dragged card never lands in a slot the backend cannot reproduce.
       const duplicateId = baseId(d.key);
-      const duplicateOrder = previous.filter((key) => baseId(key) === duplicateId);
-      const proposedDuplicateOrder = nextOrder.filter((key) => baseId(key) === duplicateId);
-      if (duplicateOrder.some((key, index) => key !== proposedDuplicateOrder[index])) return;
+      const step = from < to ? 1 : -1;
+      for (let i = from + step; i !== to + step; i += step) {
+        if (baseId(previous[i]) === duplicateId) return;
+      }
 
+      const nextOrder = [...previous];
+      nextOrder.splice(from, 1);
+      nextOrder.splice(to, 0, d.key);
       setOrder(nextOrder);
     };
 
@@ -1068,7 +1121,7 @@ export function Accounts({
   const confirmDialogElement = (
     <ConfirmDialog
       open={confirmDialog.open}
-      title={t('accounts.deleteTitle')}
+      title={t(confirmDialog.single ? 'accounts.menu.remove' : 'accounts.deleteTitle')}
       message={confirmDialog.message}
       confirmLabel={t('common.delete')}
       cancelLabel={t('common.cancel')}
@@ -1237,7 +1290,7 @@ export function Accounts({
           'acc-cardwrap',
           view === 'list' ? 'acc-cardwrap--row' : '',
           dragEnabled ? 'draggable' : '',
-          reorderLockedByFilter ? 'sort-locked' : '',
+          reorderLocked ? 'sort-locked' : '',
           isDragging ? 'dragging' : '',
           dragSettling && isDragging ? 'settling' : '',
         ]
@@ -1260,12 +1313,8 @@ export function Accounts({
             data-selkey={selKey}
             className={wrapClasses}
             role="listitem"
-            aria-roledescription={
-              reorderLockedByFilter
-                ? t('accounts.drag.autoOrder')
-                : t('accounts.drag.reorderable')
-            }
-            title={reorderLockedByFilter ? t('accounts.drag.lockedTitle') : undefined}
+            aria-roledescription={dragDescription}
+            title={dragTitle}
             style={{
               ...(isDragging && dragSize.h > 0 ? { height: dragSize.h } : {}),
             }}
@@ -1306,6 +1355,7 @@ export function Accounts({
             ) : (
               <AccountCardMenu
                 account={account}
+                onRemove={handleRemove}
                 avatarUrl={avatarUrls?.[account.id]}
                 view={view}
                 selected={selectionMode ? selectedIds.has(selKey) : undefined}

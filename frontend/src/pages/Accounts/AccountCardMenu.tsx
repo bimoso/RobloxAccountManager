@@ -40,6 +40,8 @@ export interface AccountCardMenuActions {
 export interface AccountCardMenuProps extends AccountCardMenuActions {
   /** The account to render and act upon. */
   account: Account;
+  /** Ask for confirmation before removing this entry from the local manager. */
+  onRemove: (account: Account) => void;
   /** Avatar thumbnail URL (see {@link AccountCard}). */
   avatarUrl?: string;
   /** Whether the card is part of the current multi-selection. @defaultValue false */
@@ -98,6 +100,7 @@ export function AccountCardMenu({
   view = 'grid',
   onLaunch,
   onEdit,
+  onRemove,
   onQuickLogin,
   onReLogin,
   onFriendRequest,
@@ -139,6 +142,7 @@ export function AccountCardMenu({
       kill: () => void ipc.killOneRoblox(account.id),
       launch: () => onLaunch?.(account),
       edit: () => onEdit?.(account),
+      remove: () => onRemove(account),
       openBrowser: () => {
         void (async () => {
           try {
@@ -168,6 +172,7 @@ export function AccountCardMenu({
       account,
       onLaunch,
       onEdit,
+      onRemove,
       onQuickLogin,
       onReLogin,
       onFriendRequest,

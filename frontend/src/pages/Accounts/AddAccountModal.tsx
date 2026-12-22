@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -68,12 +69,25 @@ interface DownloadProgress {
   percent?: number;
 }
 
-/**
- * Progress phase of the "Iniciar sesión con Roblox" flow, driving what the
- * login tab shows: idle (not started), downloading (browser download in
- * progress), waiting (download done, waiting for the user to sign in).
- */
-type LoginPhase = 'idle' | 'downloading' | 'waiting';
+type LoginPhase = 'idle' | 'preparing' | 'downloading' | 'extracting' | 'waiting' | 'saving';
+
+// The native dialog normally times out after five minutes. Leave headroom
+// for startup and cleanup if its response never makes it back to the UI.
+const LOGIN_IDLE_MS = 6 * 60 * 1000;
+
+interface LoginAttempt {
+  saving: boolean;
+  lastProgress: number;
+}
+
+function loginFailure(error?: string): string {
+  if (error === 'Login window closed') return 'Se cerró la ventana de inicio de sesión.';
+  if (error === 'Another login is already in progress') {
+    return 'Ya hay un inicio de sesión en curso. Cierra esa ventana antes de volver a intentarlo.';
+  }
+  if (error?.startsWith('Timed out')) return 'Se agotó el tiempo para iniciar sesión.';
+  return error?.trim() || 'No se pudo completar el inicio de sesión.';
+}
 
 /**
  * Props for {@link AddAccountModal}.
@@ -172,10 +186,21 @@ export function AddAccountModal({
   };
 
   // ── Login tab state ──
-  const [loginStarted, setLoginStarted] = useState(false);
+  const loginAttempt = useRef<LoginAttempt | null>(null);
   const [loginPhase, setLoginPhase] = useState<LoginPhase>('idle');
-  const [progressPercent, setProgressPercent] = useState(0);
+  const loginStarted = loginPhase !== 'idle';
+  const [progressPercent, setProgressPercent] = useState<number | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
+
+  const cancelPendingLogin = useCallback(() => {
+    const attempt = loginAttempt.current;
+    loginAttempt.current = null;
+    if (attempt && !attempt.saving) {
+      void ipc.cancelLogin().catch(() => {
+        // The IPC wrapper reports failures. Late responses stay invalidated.
+      });
+    }
+  }, []);
 
   // ── Unified cookie tab state (one line or many) ──
   const [cookieText, setCookieText] = useState('');
@@ -195,9 +220,8 @@ export function AddAccountModal({
   useEffect(() => {
     if (!open) return;
     setMode('login');
-    setLoginStarted(false);
     setLoginPhase('idle');
-    setProgressPercent(0);
+    setProgressPercent(null);
     setLoginError(null);
     setCookieText('');
     setCookiesRunning(false);
@@ -208,7 +232,26 @@ export function AddAccountModal({
     setComboProgress(null);
     setComboSummary(null);
     comboAbort.current = false;
-  }, [open]);
+    return cancelPendingLogin;
+  }, [open, cancelPendingLogin]);
+
+  useEffect(() => {
+    const attempt = loginAttempt.current;
+    if (!open || !loginStarted || !attempt || attempt.saving) return;
+    const checkTimeout = () => {
+      if (loginAttempt.current !== attempt || attempt.saving) return;
+      const remaining = LOGIN_IDLE_MS - (Date.now() - attempt.lastProgress);
+      if (remaining > 0) {
+        timer = window.setTimeout(checkTimeout, remaining);
+        return;
+      }
+      cancelPendingLogin();
+      setLoginPhase('idle');
+      setLoginError('El navegador no respondió a tiempo. Cierra la ventana anterior si sigue abierta y vuelve a intentarlo.');
+    };
+    let timer = window.setTimeout(checkTimeout, LOGIN_IDLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, loginStarted, cancelPendingLogin]);
 
   // Subscribe to browser-download progress while the modal is open.
   useEffect(() => {
@@ -216,17 +259,19 @@ export function AddAccountModal({
     let active = true;
     let unlisten: UnlistenFn | undefined;
     let unlistenWayfern: UnlistenFn | undefined;
+    const report = (phase: 'downloading' | 'extracting' | 'waiting', percent?: number | null) => {
+      const attempt = loginAttempt.current;
+      if (!active || !attempt || attempt.saving) return;
+      attempt.lastProgress = Date.now();
+      setLoginPhase(phase);
+      setProgressPercent(typeof percent === 'number' && Number.isFinite(percent)
+        ? Math.max(0, Math.min(100, Math.round(percent))) : null);
+    };
     void ipc
       .onChromeProgress((payload: ChromeDownloadProgress) => {
         const data = payload as DownloadProgress;
-        if (data.status === 'downloading') {
-          setLoginPhase('downloading');
-          if (typeof data.percent === 'number') {
-            setProgressPercent(data.percent);
-          }
-        } else if (data.status === 'done') {
-          setLoginPhase('waiting');
-        }
+        if (data?.status === 'downloading') report('downloading', data.percent);
+        else if (data?.status === 'done') report('waiting');
       })
       .then((fn) => {
         if (active) unlisten = fn;
@@ -237,14 +282,7 @@ export function AddAccountModal({
       });
     void ipc
       .onWayfernProgress((payload: WayfernProgress) => {
-        if (!active) return;
-        if (payload.stage === 'ready') {
-          setProgressPercent(100);
-          setLoginPhase('waiting');
-          return;
-        }
-        setLoginPhase('downloading');
-        if (typeof payload.percent === 'number') setProgressPercent(payload.percent);
+        report(payload.stage === 'ready' ? 'waiting' : payload.stage, payload.percent);
       })
       .then((fn) => {
         if (active) unlistenWayfern = fn;
@@ -261,36 +299,39 @@ export function AddAccountModal({
   }, [open]);
 
   const startLogin = async (): Promise<void> => {
+    if (!open || loginAttempt.current) return;
+    const attempt = { saving: false, lastProgress: Date.now() };
+    loginAttempt.current = attempt;
     setLoginError(null);
-    setLoginStarted(true);
-    setLoginPhase('downloading');
-    setProgressPercent(0);
+    setLoginPhase('preparing');
+    setProgressPercent(null);
     try {
       const res = (await ipc.openLogin()) as unknown as LoginResult | undefined;
-      if (!open) return;
+      if (loginAttempt.current !== attempt) return;
       if (!res || !res.success || !res.cookie || !res.username) {
-        setLoginStarted(false);
-        setLoginPhase('idle');
-        if (res?.error) setLoginError(res.error);
+        setLoginError(loginFailure(res?.error));
         return;
       }
+      attempt.saving = true;
+      setLoginPhase('saving');
       await onAdd(
         buildAccountToAdd({ ok: true, username: res.username, userId: res.userId }, res.cookie),
       );
-      onClose();
+      if (loginAttempt.current === attempt) onClose();
     } catch {
-      setLoginStarted(false);
-      setLoginPhase('idle');
-      setLoginError('No se pudo completar el inicio de sesión.');
+      if (loginAttempt.current === attempt) {
+        setLoginError(attempt.saving ? 'No se pudo guardar la cuenta en RAM.' : loginFailure());
+      }
+    } finally {
+      if (loginAttempt.current === attempt) {
+        loginAttempt.current = null;
+        setLoginPhase('idle');
+      }
     }
   };
 
-  const cancelLogin = (): void => {
-    void ipc.cancelLogin().catch(() => {
-      // Ignore: cancelling a login that already ended is harmless.
-    });
-    setLoginStarted(false);
-    setLoginPhase('idle');
+  const closeModal = (): void => {
+    cancelPendingLogin();
     onClose();
   };
 
@@ -409,6 +450,7 @@ export function AddAccountModal({
   const activeTabId = `${tabPrefix}-${mode}`;
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (loginStarted) return;
     const next = rovingTarget(TABS.length, activeIndex, event.key);
     if (next === null) return;
     event.preventDefault();
@@ -420,7 +462,7 @@ export function AddAccountModal({
   const comboCount = parseCredentialLines(comboText).length;
 
   return (
-    <Modal open={open} onClose={onClose} titleId={titleId} size="md">
+    <Modal open={open} onClose={closeModal} titleId={titleId} size="md">
       <div className="fm-root addacc">
         <div className="fm-head">
           <h2 id={titleId} className="fm-title">
@@ -446,6 +488,7 @@ export function AddAccountModal({
               }}
               type="button"
               role="tab"
+              disabled={loginStarted && mode !== id}
               aria-selected={mode === id}
               aria-controls={panelId}
               tabIndex={mode === id ? 0 : -1}
@@ -484,31 +527,35 @@ export function AddAccountModal({
             <>
               <p className="fm-hint acc-note">
                 <Info size={15} aria-hidden="true" />
-                Inicia sesión con Roblox en una ventana de navegador; la cookie se captura
-                automáticamente.
+                Inicia sesión en la ventana de Roblox. RAM guardará la cookie de sesión en este equipo.
               </p>
               {loginStarted && (
-                <div className="acc-meter">
-                  <div className="acc-meter__track" aria-hidden="true">
-                    <div className="acc-meter__fill" style={meterStyle(progressPercent / 100)} />
-                  </div>
+                <div className="acc-meter" role="status">
+                  {loginPhase === 'downloading' && progressPercent !== null && (
+                    <div className="acc-meter__track" aria-hidden="true">
+                      <div className="acc-meter__fill" style={meterStyle(progressPercent / 100)} />
+                    </div>
+                  )}
                   <p className="acc-meter__label">
-                    {loginPhase === 'downloading'
-                      ? `Descargando navegador… ${Math.round(progressPercent)}%`
-                      : 'Esperando a que inicies sesión…'}
+                    {loginPhase === 'preparing' && 'Preparando el navegador…'}
+                    {loginPhase === 'downloading' && 'Descargando el navegador…'}
+                    {loginPhase === 'downloading' && progressPercent !== null && ` ${progressPercent}%`}
+                    {loginPhase === 'extracting' && 'Instalando el navegador…'}
+                    {loginPhase === 'waiting' && 'Completa el inicio de sesión en la ventana de Roblox. Si no avanza, puedes cancelar y volver a intentarlo.'}
+                    {loginPhase === 'saving' && 'Guardando la cuenta en RAM…'}
                   </p>
                 </div>
               )}
               {loginError && (
-                <p className="fm-error">
+                <p className="fm-error" role="alert">
                   <CircleAlert size={15} aria-hidden="true" />
                   {loginError}
                 </p>
               )}
               <div className="fm-footer">
                 {loginStarted ? (
-                  <Button variant="secondary" onClick={cancelLogin}>
-                    Cancelar
+                  <Button variant="secondary" onClick={closeModal}>
+                    {loginPhase === 'saving' ? 'Cerrar' : 'Cancelar'}
                   </Button>
                 ) : (
                   <>
@@ -516,7 +563,7 @@ export function AddAccountModal({
                       Cerrar
                     </Button>
                     <Button variant="primary" onClick={() => void startLogin()}>
-                      Iniciar sesión con Roblox
+                      {loginError ? 'Volver a intentar' : 'Iniciar sesión con Roblox'}
                     </Button>
                   </>
                 )}

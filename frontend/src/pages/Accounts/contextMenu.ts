@@ -30,6 +30,7 @@ import {
   LockKeyhole,
   PencilLine,
   RefreshCw,
+  Trash2,
   UserPen,
   UserPlus,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ export type ContextMenuActionId =
   | 'kill'
   | 'launch'
   | 'edit'
+  | 'remove'
   | 'openBrowser'
   | 'quickLogin'
   | 'reLogin'
@@ -71,7 +73,7 @@ export interface ContextMenuItemDescriptor {
   /** Lucide glyph carried into the visual command palette. */
   icon: ContextMenuItem['icon'];
   /** Semantic group used to separate related commands. */
-  section: 'session' | 'account' | 'identity' | 'copy';
+  section: 'session' | 'account' | 'identity' | 'copy' | 'remove';
   /** Marks the single high-priority command. @defaultValue false */
   primary?: boolean;
   /** Renders the command in the dense utility rail. @defaultValue false */
@@ -81,7 +83,7 @@ export interface ContextMenuItemDescriptor {
 }
 
 /**
- * The ten fixed items that always appear in a per-account context menu, in
+ * The fixed items that always appear in a per-account context menu, in
  * display order, regardless of the account's launch state (Requirement 12.1).
  * The "kill instance" item is intentionally NOT in this list; it is prepended
  * only when the account is launched.
@@ -118,6 +120,7 @@ const FIXED_ITEMS: readonly ContextMenuItemDescriptor[] = [
     compact: true,
     shortLabel: 'Cookie',
   },
+  { id: 'remove', labelKey: 'accounts.menu.remove', icon: Trash2, section: 'remove', danger: true },
 ];
 
 /**

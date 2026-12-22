@@ -4111,6 +4111,24 @@ pub async fn browser_copy_cookies_bulk(
     Ok(result)
 }
 
+// Reserve cancellation before installation, which may outlive the dialog.
+// Never replace the handle of an attempt that still has a live receiver.
+fn reserve_manual_login(slot: &mut Option<oneshot::Sender<()>>) -> Option<oneshot::Receiver<()>> {
+    if slot.as_ref().is_some_and(|tx| !tx.is_closed()) {
+        return None;
+    }
+    let (tx, rx) = oneshot::channel();
+    *slot = Some(tx);
+    Some(rx)
+}
+
+fn clear_finished_login(slot: &mut Option<oneshot::Sender<()>>) {
+    // An earlier cancelled command can finish after a new dialog has opened.
+    if slot.as_ref().is_some_and(|tx| tx.is_closed()) {
+        *slot = None;
+    }
+}
+
 /// `roblox:openLogin` — open the cookie-capture login window and return the
 /// captured/verified account, or a failure the Renderer_UI branches on. Ports
 /// `legacy command handler('roblox:openLogin', ...)` (Requirement 10.1); the legacy JS runtime
@@ -4121,12 +4139,8 @@ pub async fn browser_copy_cookies_bulk(
 ///   1. Windows-gated first via [`crate::platform::ensure_windows`]; on a
 ///      non-Windows OS it resolves to `LoginResult::fail("Windows only")` rather
 ///      than proceeding (Requirement 8.4), matching how `browser_open` gates.
-///   2. Resolves the app-managed standalone Wayfern executable from the official
-///      Donut manifest; it never calls the Donut Browser local API or falls back
-///      to an unrelated system Chromium.
-///   3. Stores a cancel `Sender` in [`AppState`], awaits [`run_login_flow`],
-///      then clears the slot regardless of how the flow ended. The cancel path
-///      is driven by [`login_cancel`], replacing `legacy one-shot IPC listener('login:cancel')`.
+///   2. Registers cancellation before resolving the managed Wayfern executable.
+///   3. Opens the window only if the dialog is still waiting for it.
 ///
 /// The `{ success, cookie, username, userId }` / `{ success, error }` shape
 /// [`LoginResult`] serializes to is exactly what the Renderer_UI branches on, so
@@ -4143,44 +4157,38 @@ pub async fn roblox_open_login(
         return Ok(LoginResult::fail(e));
     }
 
-    // 2. Resolve standalone Wayfern. There is deliberately no Donut Browser API
-    //    or unrelated system-Chromium fallback.
     let dir = accounts::store_dir(&app)?;
-    let wayfern_path = match crate::wayfern::ensure_executable(
+    let mut cancel_rx = {
+        let mut slot = state.login_cancel_tx.lock().await;
+        match reserve_manual_login(&mut slot) {
+            Some(rx) => rx,
+            None => return Ok(LoginResult::fail("Another login is already in progress")),
+        }
+    };
+
+    // Let installation finish safely under its shared lock. Cancelling the
+    // dialog must not abandon a filesystem update or open a window afterwards.
+    let prepared = crate::wayfern::ensure_executable(
         &app,
         &dir,
         Arc::clone(&state.wayfern_install_lock),
     )
-    .await
-    {
-        Ok(path) => path,
+    .await;
+    let result = match prepared {
+        _ if !matches!(cancel_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)) => {
+            LoginResult::fail("Login window closed")
+        }
         Err(error) => {
-            return Ok(LoginResult::fail(
-                format!("Wayfern is not available for browser login: {error}"),
-            ));
+            drop(cancel_rx);
+            LoginResult::fail(format!("Wayfern is not available for browser login: {error}"))
+        }
+        Ok(path) => {
+            run_login_flow(&path, Arc::clone(&state.wayfern_install_lock), cancel_rx).await
         }
     };
 
-    // 3. Store the cancel Sender (replacing `legacy one-shot IPC listener('login:cancel', ...)`),
-    //    run the flow, then clear the slot no matter how it resolved.
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    {
-        let mut guard = state.login_cancel_tx.lock().await;
-        *guard = Some(cancel_tx);
-    }
-
-    let result = run_login_flow(
-        &wayfern_path,
-        Arc::clone(&state.wayfern_install_lock),
-        cancel_rx,
-    )
-    .await;
-
-    {
-        let mut guard = state.login_cancel_tx.lock().await;
-        *guard = None;
-    }
-
+    let mut slot = state.login_cancel_tx.lock().await;
+    clear_finished_login(&mut slot);
     Ok(result)
 }
 
@@ -4290,6 +4298,27 @@ mod tests {
     use std::time::Duration;
 
     use serde_json::json;
+
+    #[test]
+    fn manual_login_cancel_during_setup_keeps_the_next_dialog_cancellable() {
+        let mut slot = None;
+        let mut first = reserve_manual_login(&mut slot).unwrap();
+        assert!(reserve_manual_login(&mut slot).is_none());
+        slot.take().unwrap().send(()).unwrap();
+        let mut second = reserve_manual_login(&mut slot).unwrap();
+        assert_eq!(first.try_recv(), Ok(()));
+        clear_finished_login(&mut slot);
+        slot.take().unwrap().send(()).unwrap();
+        assert_eq!(second.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn manual_login_releases_the_slot_after_setup_failure() {
+        let mut slot = None;
+        drop(reserve_manual_login(&mut slot).unwrap());
+        clear_finished_login(&mut slot);
+        assert!(slot.is_none());
+    }
 
     /// Start a one-shot HTTP/1.1 server on a free loopback port that captures the
     /// first request line + headers, then answers with the given status/body.

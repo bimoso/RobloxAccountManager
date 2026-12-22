@@ -258,7 +258,9 @@ export function ContextMenu({
         const base = enabledPosition >= 0 ? enabledPosition : delta > 0 ? -1 : 0;
         nextIndex = enabled[(base + delta + enabled.length) % enabled.length];
       }
-      itemRefs.current[nextIndex]?.focus({ preventScroll: true });
+      const nextItem = itemRefs.current[nextIndex];
+      nextItem?.focus({ preventScroll: true });
+      nextItem?.scrollIntoView?.({ block: 'nearest' });
     };
 
     document.addEventListener('mousedown', handlePointer);

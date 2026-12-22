@@ -97,12 +97,9 @@ export function appendLogEntry(
   if (maxSize <= 0) {
     return [];
   }
-  const next = [...buffer, entry];
-  if (next.length > maxSize) {
-    // Keep the most-recent tail: drop from the front (oldest) so the returned
-    // list is exactly the last `maxSize` entries in arrival order.
-    return next.slice(next.length - maxSize);
-  }
+  // Copy only the surviving portion when the buffer is full.
+  const next = buffer.slice(Math.max(0, buffer.length + 1 - maxSize));
+  next.push(entry);
   return next;
 }
 
@@ -136,6 +133,8 @@ export function toLogEntry(payload: unknown): LogEntry {
 export interface LogState {
   /** The bounded, chronological session log (oldest first, newest last). */
   entries: LogEntry[];
+  /** Sequence number of the oldest row, independent of duplicate timestamps. */
+  firstEntryId: number;
 
   /**
    * Append a single log entry through the pure {@link appendLogEntry} reducer,
@@ -159,19 +158,17 @@ export interface LogState {
   subscribe: () => Promise<UnlistenFn>;
 }
 
-export const useLogStore = create<LogState>((set) => ({
+export const useLogStore = create<LogState>((set, get) => ({
   entries: [],
+  firstEntryId: 0,
 
   append: (entry) => {
-    set((state) => ({ entries: appendLogEntry(state.entries, entry) }));
+    set((state) => {
+      const entries = appendLogEntry(state.entries, entry);
+      const dropped = state.entries.length + 1 - entries.length;
+      return { entries, firstEntryId: state.firstEntryId + dropped };
+    });
   },
 
-  subscribe: async () => {
-    const unlisten = await ipc.onLogEntry((payload) => {
-      set((state) => ({
-        entries: appendLogEntry(state.entries, toLogEntry(payload)),
-      }));
-    });
-    return unlisten;
-  },
+  subscribe: () => ipc.onLogEntry((payload) => get().append(toLogEntry(payload))),
 }));

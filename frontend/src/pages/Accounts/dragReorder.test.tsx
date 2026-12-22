@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Accounts } from './index';
 import { ipc } from '@/lib/ipc';
+import { PERSISTENCE_KEYS, removePersisted } from '@/lib/persistence';
 import { useAccountStore } from '@/stores/accountStore';
 import type { Account } from '@/types/models';
 
@@ -58,6 +59,8 @@ function cardWrappers(): HTMLElement[] {
 describe('Accounts drag reorder — no accidental reorder (Req 11.3)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    removePersisted(PERSISTENCE_KEYS.filter);
+    removePersisted(PERSISTENCE_KEYS.accountsSort);
     useAccountStore.setState({ accounts: ACCOUNTS, loading: false, error: null });
   });
 
@@ -136,6 +139,26 @@ describe('Accounts drag reorder — no accidental reorder (Req 11.3)', () => {
 
     expect(document.querySelector('.acc-drag-clone')).not.toBeInTheDocument();
     expect(ipc.reorderAccounts).not.toHaveBeenCalled();
+  });
+
+  it.each(['By name', 'Recently used'])('protects the manual order while sorted by %s', (name) => {
+    render(<Accounts />);
+    const sort = screen.getByRole('combobox', { name: 'Sort accounts' });
+    fireEvent.click(sort);
+    fireEvent.click(screen.getByRole('option', { name }));
+    const row = cardWrappers()[0];
+    expect(row).toHaveClass('sort-locked');
+    expect(row.title).toContain('Manual order');
+    fireEvent(row, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    fireEvent(window, new MouseEvent('pointermove', { buttons: 1, clientX: 200 }));
+    expect(document.querySelector('.acc-drag-clone')).toBeNull();
+    fireEvent(window, new MouseEvent('pointerup', { clientX: 200 }));
+    expect(ipc.reorderAccounts).not.toHaveBeenCalled();
+
+    fireEvent.click(sort);
+    fireEvent.click(screen.getByRole('option', { name: 'Manual order' }));
+    expect(cardWrappers()[0]).toHaveClass('draggable');
+    expect(renderedOrder()).toEqual(['alpha', 'bravo', 'charlie']);
   });
 
   it('lifts a floating card, exposes its slot and persists the live-reordered ids', async () => {
@@ -265,6 +288,28 @@ describe('Accounts drag reorder — no accidental reorder (Req 11.3)', () => {
       'middle-account',
     ]);
     expect(useAccountStore.getState().accounts).toHaveLength(3);
+  });
+
+  it.each([[0, 2], [2, 0]])('rejects crossing a duplicate id from slot %i to %i', async (from, to) => {
+    const accounts = [
+      makeAccount('same', 'first'),
+      makeAccount('other', 'middle'),
+      makeAccount('same', 'last'),
+    ];
+    useAccountStore.setState({ accounts });
+    render(<Accounts />);
+    const wrappers = cardWrappers();
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => wrappers[to],
+    });
+    fireEvent(wrappers[from], new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    fireEvent(window, new MouseEvent('pointermove', { buttons: 1, clientX: 240 }));
+    expect(document.querySelector('.acc-drag-clone')).toBeInTheDocument();
+    fireEvent(window, new MouseEvent('pointerup', { clientX: 240 }));
+    await waitFor(() => expect(document.querySelector('.acc-drag-clone')).not.toBeInTheDocument());
+    expect(renderedOrder()).toEqual(['first', 'middle', 'last']);
+    expect(ipc.reorderAccounts).not.toHaveBeenCalled();
   });
 
   it('measures the final slot when move and release arrive in the same frame', async () => {

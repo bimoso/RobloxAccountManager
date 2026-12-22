@@ -19,6 +19,7 @@
  * shell's `overflow: clip`, and it sits above every other layer.
  */
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -70,9 +71,6 @@ interface Command {
   readonly run: () => void;
 }
 
-/** Group headings, in display order. */
-const GROUP_ORDER = ['accounts', 'pages', 'actions', 'themes'] as const;
-
 const GROUP_LABEL = {
   accounts: 'cmdk.groupAccounts',
   pages: 'cmdk.groupPages',
@@ -88,17 +86,40 @@ interface ScoredCommand {
   readonly score: number;
 }
 
-/**
- * Type guard dropping the `null`s left by commands that did not match.
- *
- * Named rather than inline so the narrowing is stated once and the filter reads
- * as what it is.
- *
- * @param entry - A scoring result, or `null` for a command that did not match.
- */
-function isScored(entry: ScoredCommand | null): entry is ScoredCommand {
-  return entry !== null;
-}
+/** Cursor movement only changes the previous and next active rows. */
+const CommandRow = memo(({ command, index, active, heading, setCursor, runAt }: {
+  /** Stable command object from the catalog. */
+  command: Command;
+  /** Index in the filtered list. */
+  index: number;
+  /** Whether the keyboard cursor points at this option. */
+  active: boolean;
+  /** Translated label at the start of each group. */
+  heading?: string;
+  /** Move the cursor on real mouse movement. */
+  setCursor: (index: number) => void;
+  /** Execute the selected result. */
+  runAt: (index: number) => void;
+}): JSX.Element => (
+  <div>
+    {heading && <div className="rk-cmdk__group" aria-hidden="true">{heading}</div>}
+    <div
+      id={`rk-cmdk-${command.id}`}
+      className="rk-row rk-cmdk__item"
+      role="option"
+      aria-selected={active}
+      data-active={active ? 'true' : undefined}
+      style={command.seed ? identityStyle(command.seed) : undefined}
+      onMouseMove={() => setCursor(index)}
+      onClick={() => runAt(index)}
+    >
+      <span className="rk-cmdk__icon">{command.icon}</span>
+      <span className="rk-cmdk__label">{command.label}</span>
+      {command.detail && <span className="rk-cmdk__detail u-num">{command.detail}</span>}
+    </div>
+  </div>
+));
+CommandRow.displayName = 'CommandRow';
 
 /** Props for {@link CommandPalette}. */
 export interface CommandPaletteProps {
@@ -115,7 +136,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
   const { t, language, setLanguage } = useTranslation();
   const reducedMotion = useReducedMotion() ?? false;
 
-  const accounts = useAccountStore((state) => state.accounts);
+  // Keep the portal mounted for exit animations, but ignore roster updates
+  // while closed. Opening reads the latest snapshot from the store.
+  const accounts = useAccountStore((state) => open ? state.accounts : null);
   const navigate = useNavigationStore((state) => state.navigate);
   const openLaunch = useLaunchIntentStore((state) => state.open);
   const inspect = useInspectorStore((state) => state.inspect);
@@ -131,9 +154,11 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
   // Opening always starts from a clean slate: a palette that reopens holding
   // the last query is a palette you have to clear before you can use it.
   useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    setCursor(0);
+    if (!open) {
+      setQuery('');
+      setCursor(0);
+      return;
+    }
     // The input must take focus after the entrance animation has mounted it.
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
@@ -141,18 +166,20 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
 
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = [];
+    if (!accounts) return list;
 
     // ── Accounts ── the reason the palette exists: reach any account from
     // anywhere, without first navigating to the roster and finding the row.
     for (const account of accounts) {
       const name = account.nickname?.trim() || account.username;
       const seed = account.userId || account.id;
+      const keywords = `${account.username} ${account.nickname ?? ''} ${account.userId}`;
       list.push({
         id: `acct-launch-${account.id}`,
         group: 'accounts',
         label: t('cmdk.launchAccount', { name }),
         detail: account.userId,
-        keywords: `${account.username} ${account.nickname ?? ''} ${account.userId}`,
+        keywords,
         seed,
         icon: <Play size={14} strokeWidth={2} aria-hidden="true" />,
         run: () => openLaunch({ accountIds: [account.id] }),
@@ -162,7 +189,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
         group: 'accounts',
         label: t('cmdk.inspectAccount', { name }),
         detail: account.userId,
-        keywords: `${account.username} ${account.nickname ?? ''} ${account.userId}`,
+        keywords,
         seed,
         icon: <UserSearch size={14} strokeWidth={2} aria-hidden="true" />,
         run: () => {
@@ -236,28 +263,19 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
 
   /** The filtered, ranked, group-ordered result list. */
   const results = useMemo(() => {
-    const scored = commands
-      .map((command) => {
-        // The label is what the user sees, so it scores; keywords only rescue a
-        // match the label would have missed (a username behind a nickname).
-        const primary = fuzzyScore(query, command.label);
-        if (primary.hit) return { command, score: primary.score + 6 };
-        const secondary = command.keywords ? fuzzyScore(query, command.keywords) : { hit: false, score: 0 };
-        return secondary.hit ? { command, score: secondary.score } : null;
-      })
-      .filter(isScored);
-
-    scored.sort((a, b) => {
-      // With no query there is nothing to rank by, so the catalog keeps its
-      // authored order — accounts first, then pages, actions, themes.
-      if (query.trim().length === 0) {
-        return (
-          GROUP_ORDER.indexOf(a.command.group) - GROUP_ORDER.indexOf(b.command.group)
-        );
+    // The catalog is already in display order for an empty query.
+    if (!query.trim()) return commands;
+    const scored: ScoredCommand[] = [];
+    for (const command of commands) {
+      const primary = fuzzyScore(query, command.label);
+      if (primary.hit) {
+        scored.push({ command, score: primary.score + 6 });
+      } else if (command.keywords) {
+        const secondary = fuzzyScore(query, command.keywords);
+        if (secondary.hit) scored.push({ command, score: secondary.score });
       }
-      return b.score - a.score;
-    });
-
+    }
+    scored.sort((a, b) => b.score - a.score);
     return scored.map((entry) => entry.command);
   }, [commands, query]);
 
@@ -318,8 +336,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
   useEffect(() => {
     if (!open) return;
     const active = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
-    active?.scrollIntoView({ block: 'nearest' });
-  }, [cursor, open]);
+    active?.scrollIntoView?.({ block: 'nearest' });
+  }, [cursor, open, results]);
 
   // Escape closes from anywhere, not just from inside the palette. The
   // component's own `onKeyDown` only sees events that bubble through it, so if
@@ -330,7 +348,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
   useEffect(() => {
     if (!open) return;
     const onEscape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
         onClose();
       }
@@ -418,34 +436,16 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Elem
                 results.map((command, index) => {
                   const heading = command.group !== lastGroup ? command.group : null;
                   lastGroup = command.group;
-                  const active = index === cursor;
                   return (
-                    <div key={command.id}>
-                      {heading ? (
-                        <div className="rk-cmdk__group" aria-hidden="true">
-                          {t(GROUP_LABEL[heading])}
-                        </div>
-                      ) : null}
-                      <div
-                        id={`rk-cmdk-${command.id}`}
-                        className="rk-row rk-cmdk__item"
-                        role="option"
-                        aria-selected={active}
-                        data-active={active ? 'true' : undefined}
-                        style={command.seed ? identityStyle(command.seed) : undefined}
-                        // `onMouseMove` rather than `onMouseEnter`: the cursor
-                        // sitting still over a row while the list re-filters
-                        // beneath it should not yank the selection.
-                        onMouseMove={() => setCursor(index)}
-                        onClick={() => runAt(index)}
-                      >
-                        <span className="rk-cmdk__icon">{command.icon}</span>
-                        <span className="rk-cmdk__label">{command.label}</span>
-                        {command.detail ? (
-                          <span className="rk-cmdk__detail u-num">{command.detail}</span>
-                        ) : null}
-                      </div>
-                    </div>
+                    <CommandRow
+                      key={command.id}
+                      command={command}
+                      index={index}
+                      active={index === cursor}
+                      heading={heading ? t(GROUP_LABEL[heading]) : undefined}
+                      setCursor={setCursor}
+                      runAt={runAt}
+                    />
                   );
                 })
               )}

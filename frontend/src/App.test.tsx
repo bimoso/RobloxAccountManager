@@ -95,12 +95,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useEncryptionGateStore.setState({
-    mode: 'checking',
-    accessGranted: false,
-    errorMessage: null,
-    setupModalOpen: false,
-    unlockModalOpen: false,
+  act(() => {
+    useEncryptionGateStore.setState({
+      mode: 'checking',
+      accessGranted: false,
+      errorMessage: null,
+      setupModalOpen: false,
+      unlockModalOpen: false,
+    });
   });
 });
 

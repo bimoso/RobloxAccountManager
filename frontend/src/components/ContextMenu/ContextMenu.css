@@ -12,7 +12,10 @@
   position: fixed;
   z-index: var(--z-menu);
   width: min(284px, calc(100vw - var(--sp-4)));
-  overflow: hidden;
+  max-height: calc(100vh - 16px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: var(--r-lg);
   background: color-mix(in srgb, var(--card) 90%, transparent);
   box-shadow:

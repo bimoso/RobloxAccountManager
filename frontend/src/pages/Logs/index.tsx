@@ -9,6 +9,7 @@
 // message — instead of a bespoke console panel.
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -37,9 +38,9 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { MAX_LOG_ENTRIES, useLogStore } from '@/stores/logStore';
+import { MAX_LOG_ENTRIES, useLogStore, type LogEntry } from '@/stores/logStore';
 import { ipc } from '@/lib/ipc';
-import { findMatches } from '@/lib/logSearch';
+import type { LogMatch } from '@/lib/logSearch';
 import { useHotkey } from '@/hooks/useHotkey';
 import { Button } from '@/components/Button';
 import { usePageActive } from '@/components/PageRouter/pageActivity';
@@ -47,9 +48,11 @@ import { Dropdown, type DropdownOption } from '@/components/Dropdown';
 import { useTranslation } from '@/i18n/useTranslation';
 import {
   LOG_SEVERITY_CODE,
-  formatLogLine,
+  createLogMatcher,
+  formatLogParts,
   logLineParts,
   logTone,
+  type LogHits,
   type LogLineParts,
   type LogTone,
 } from './presentation';
@@ -57,22 +60,73 @@ import './Logs.css';
 
 type LogFilter = 'all' | LogTone;
 
-/** One filtered entry, pre-split into the cells the table renders. */
-interface LogRow {
+interface LogLine {
   readonly tone: LogTone;
-  readonly sourceIndex: number;
-  readonly key: string;
   readonly parts: LogLineParts;
-  /** Flat line kept for "copy visible logs". */
-  readonly line: string;
 }
+
+interface LogRow {
+  readonly id: number;
+  readonly line: LogLine;
+  readonly hits?: LogHits;
+  readonly firstMatch: number;
+}
+
+function renderCell(text: string, matches: LogMatch[] | undefined, active: number): ReactNode {
+  if (!matches?.length) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  matches.forEach(({ start, end }, index) => {
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(
+      <mark key={start} className={active === index ? 'log-hl log-hl-active' : 'log-hl'}>
+        {text.slice(start, end)}
+      </mark>,
+    );
+    cursor = end;
+  });
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
+
+/** The active index is local to this row. Other rows keep stable props. */
+const LogLineRow = memo(({ line, hits, active }: {
+  line: LogLine;
+  hits?: LogHits;
+  active: number;
+}): JSX.Element => {
+  const { tone, parts } = line;
+  const sourceActive = active - (hits?.timestamp.length ?? 0);
+  const messageActive = sourceActive - (hits?.source.length ?? 0);
+  return (
+    <div className="rk-row logs-row" data-tone={tone}>
+      <span className="rk-row__gutter" aria-hidden="true">
+        <span className="rk-row__tick" />
+      </span>
+      <span className="rk-table__cell rk-table__cell--num u-num logs-row__ts">
+        {renderCell(parts.timestamp, hits?.timestamp, active)}
+      </span>
+      <span className="rk-table__cell logs-row__src">
+        {renderCell(parts.source, hits?.source, sourceActive)}
+      </span>
+      <code className="logs-row__msg">
+        <span className="logs-row__sev">{LOG_SEVERITY_CODE[tone]}</span>
+        {renderCell(parts.message, hits?.message, messageActive) || '\u00a0'}
+      </code>
+    </div>
+  );
+});
+LogLineRow.displayName = 'LogLineRow';
 
 /** Session activity rendered as a searchable, filterable operational console. */
 export function LogsPage(): JSX.Element {
-  const entries = useLogStore((state) => state.entries);
   const reducedMotion = useReducedMotion() ?? false;
   const { t } = useTranslation();
   const pageActive = usePageActive();
+  // The router keeps this page mounted. Freeze its view while hidden, leaving
+  // the app's log subscription running, and catch up once on return.
+  const parked = useMemo(() => pageActive ? null : useLogStore.getState(), [pageActive]);
+  const { entries, firstEntryId } = useLogStore((state) => parked ?? state);
 
   // Two derived transitions for the whole page. framer animates in JS, so it
   // still needs the reduced-motion value — but it is read once here instead of
@@ -100,55 +154,49 @@ export function LogsPage(): JSX.Element {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [activeMatch, setActiveMatch] = useState(0);
+  const [selectedHit, setSelectedHit] = useState<{ id: number; offset: number } | null>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
   const [followTail, setFollowTail] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const activeMatchRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
-  const rows = useMemo<ReadonlyArray<LogRow>>(
-    () =>
-      entries
-        .map((entry, sourceIndex) => ({ entry, sourceIndex, tone: logTone(entry) }))
-        .filter(({ tone }) => filter === 'all' || tone === filter)
-        .map(({ entry, sourceIndex, tone }) => ({
-          tone,
-          sourceIndex,
-          key: `${entry.ts}-${sourceIndex}`,
-          parts: logLineParts(entry),
-          line: formatLogLine(entry),
-        })),
-    [entries, filter],
-  );
-
   const effectiveQuery = searchOpen ? query : '';
-  const totalMatches = useMemo(() => {
-    if (effectiveQuery.length === 0) return 0;
-    return rows.reduce(
-      (sum, row) =>
-        sum +
-        findMatches(row.parts.timestamp, effectiveQuery).length +
-        findMatches(row.parts.source, effectiveQuery).length +
-        findMatches(row.parts.message, effectiveQuery).length,
-      0,
-    );
-  }, [rows, effectiveQuery]);
-
-  const attentionCount = useMemo(
-    () => entries.filter((entry) => logTone(entry) === 'error').length,
-    [entries],
-  );
-
-  useEffect(() => {
-    setActiveMatch((current) => {
-      if (totalMatches === 0) return 0;
-      return current % totalMatches;
+  const following = followTail && !effectiveQuery;
+  const matchLine = useMemo(() => createLogMatcher(effectiveQuery), [effectiveQuery]);
+  // Entries are immutable after arrival. Evicting an entry from the store
+  // also lets the cached cells and match positions be garbage collected.
+  const lineCache = useMemo(() => new WeakMap<LogEntry, LogLine>(), []);
+  const { rows, totalMatches, attentionCount } = useMemo(() => {
+    const rows: LogRow[] = [];
+    let totalMatches = 0;
+    let attentionCount = 0;
+    entries.forEach((entry, index) => {
+      let line = lineCache.get(entry);
+      if (!line) {
+        line = { tone: logTone(entry), parts: logLineParts(entry) };
+        lineCache.set(entry, line);
+      }
+      if (line.tone === 'error') attentionCount++;
+      if (filter !== 'all' && line.tone !== filter) return;
+      const hits = matchLine?.(line.parts);
+      rows.push({ id: firstEntryId + index, line, hits, firstMatch: totalMatches });
+      totalMatches += hits?.count ?? 0;
     });
-  }, [totalMatches]);
+    return { rows, totalMatches, attentionCount };
+  }, [entries, firstEntryId, filter, lineCache, matchLine]);
+
+  // Anchor the selection to a record and its local hit. When the buffer
+  // rolls over, earlier matches may disappear without moving this selection.
+  const selectedRow = selectedHit && totalMatches > 0
+    ? rows.find((row) => row.id === selectedHit.id)
+    : undefined;
+  const activeRow = selectedRow ?? (totalMatches ? rows.find((row) => row.hits?.count) : undefined);
+  const activeRowId = activeRow?.id;
+  const activeOffset = selectedRow && selectedHit ? selectedHit.offset : 0;
+  const activeMatch = (activeRow?.firstMatch ?? 0) + activeOffset;
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
@@ -164,11 +212,13 @@ export function LogsPage(): JSX.Element {
   );
 
   useEffect(() => {
-    activeMatchRef.current?.scrollIntoView({ block: 'center' });
-  }, [activeMatch, effectiveQuery]);
+    if (!pageActive || activeRowId === undefined) return;
+    listRef.current?.querySelector('.log-hl-active')?.scrollIntoView?.({ block: 'center' });
+  }, [activeRowId, activeOffset, effectiveQuery, filter, pageActive]);
 
+  const lastVisibleId = rows[rows.length - 1]?.id;
   useEffect(() => {
-    if (!followTail || !listRef.current) return;
+    if (!pageActive || !following || !listRef.current) return;
     const stage = listRef.current;
     if (typeof stage.scrollTo === 'function') {
       stage.scrollTo({
@@ -180,7 +230,7 @@ export function LogsPage(): JSX.Element {
       // Element.scrollTo; assigning scrollTop preserves the same end state.
       stage.scrollTop = stage.scrollHeight;
     }
-  }, [entries.length, filter, followTail, reducedMotion]);
+  }, [lastVisibleId, filter, following, pageActive, reducedMotion]);
 
   useEffect(
     () => () => {
@@ -193,7 +243,9 @@ export function LogsPage(): JSX.Element {
 
   const gotoMatch = (delta: number): void => {
     if (totalMatches === 0) return;
-    setActiveMatch((current) => (current + delta + totalMatches) % totalMatches);
+    const next = (activeMatch + delta + totalMatches) % totalMatches;
+    const row = rows.find((item) => item.firstMatch + (item.hits?.count ?? 0) > next);
+    if (row) setSelectedHit({ id: row.id, offset: next - row.firstMatch });
   };
 
   const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -209,7 +261,7 @@ export function LogsPage(): JSX.Element {
   const copyVisible = async (): Promise<void> => {
     if (rows.length === 0 || !navigator.clipboard) return;
     try {
-      await navigator.clipboard.writeText(rows.map((row) => row.line).join('\n'));
+      await navigator.clipboard.writeText(rows.map((row) => formatLogParts(row.line.parts)).join('\n'));
       setCopied(true);
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
@@ -219,70 +271,6 @@ export function LogsPage(): JSX.Element {
       // Clipboard access may be unavailable in an untrusted preview context.
     }
   };
-
-  // Match numbering runs left-to-right, cell by cell, in render order — the
-  // same order the eye reads the table.
-  let matchCounter = 0;
-  const renderCell = (text: string, keyPrefix: string): ReactNode => {
-    if (effectiveQuery.length === 0) return text;
-    const matches = findMatches(text, effectiveQuery);
-    if (matches.length === 0) return text;
-
-    const parts: ReactNode[] = [];
-    let cursor = 0;
-    matches.forEach((match, index) => {
-      if (match.start > cursor) {
-        parts.push(
-          <span key={`${keyPrefix}-text-${index}`}>
-            {text.slice(cursor, match.start)}
-          </span>,
-        );
-      }
-      const globalIndex = matchCounter;
-      matchCounter += 1;
-      const isActive = globalIndex === activeMatch;
-      parts.push(
-        <mark
-          key={`${keyPrefix}-match-${index}`}
-          className={isActive ? 'log-hl log-hl-active' : 'log-hl'}
-          ref={isActive ? activeMatchRef : undefined}
-        >
-          {text.slice(match.start, match.end)}
-        </mark>,
-      );
-      cursor = match.end;
-    });
-    if (cursor < text.length) {
-      parts.push(<span key={`${keyPrefix}-tail`}>{text.slice(cursor)}</span>);
-    }
-    return parts;
-  };
-
-  const renderRow = (row: LogRow): JSX.Element => (
-    <motion.div
-      className="rk-row logs-row"
-      data-tone={row.tone}
-      key={row.key}
-      initial={{ opacity: 0, y: 3 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      transition={fade}
-    >
-      <span className="rk-row__gutter" aria-hidden="true">
-        <span className="rk-row__tick" />
-      </span>
-      <span className="rk-table__cell rk-table__cell--num u-num logs-row__ts">
-        {renderCell(row.parts.timestamp, `${row.key}-ts`)}
-      </span>
-      <span className="rk-table__cell logs-row__src">
-        {renderCell(row.parts.source, `${row.key}-src`)}
-      </span>
-      <code className="logs-row__msg">
-        <span className="logs-row__sev">{LOG_SEVERITY_CODE[row.tone]}</span>
-        {renderCell(row.parts.message, `${row.key}-msg`) || ' '}
-      </code>
-    </motion.div>
-  );
 
   const hasFilteredOutEntries = entries.length > 0 && rows.length === 0;
   const bufferPercent = Math.round((entries.length / MAX_LOG_ENTRIES) * 100);
@@ -337,11 +325,12 @@ export function LogsPage(): JSX.Element {
         <Button
           variant="secondary"
           className="logs-follow"
-          aria-pressed={followTail}
+          aria-pressed={following}
+          disabled={!!effectiveQuery}
           onClick={() => setFollowTail((current) => !current)}
         >
           <Radio size={15} aria-hidden="true" />
-          {followTail ? t('logs.following') : t('logs.paused')}
+          {following ? t('logs.following') : t('logs.paused')}
         </Button>
 
         <Button
@@ -380,7 +369,7 @@ export function LogsPage(): JSX.Element {
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  setActiveMatch(0);
+                  setSelectedHit(null);
                 }}
                 onKeyDown={onSearchKeyDown}
               />
@@ -507,9 +496,14 @@ export function LogsPage(): JSX.Element {
               role="log"
               aria-label={t('logs.logAria')}
             >
-              <AnimatePresence initial={false}>
-                {rows.map((row) => renderRow(row))}
-              </AnimatePresence>
+              {rows.map(({ id, line, hits }) => (
+                <LogLineRow
+                  key={id}
+                  line={line}
+                  hits={hits?.count ? hits : undefined}
+                  active={id === activeRowId ? activeOffset : -1}
+                />
+              ))}
             </div>
           </div>
         )}
@@ -525,10 +519,10 @@ export function LogsPage(): JSX.Element {
         <span className="logs-status__tail">
           <span
             className="rk-dot"
-            data-tone={followTail ? 'ok' : 'neutral'}
+            data-tone={following ? 'ok' : 'neutral'}
             aria-hidden="true"
           />
-          {followTail ? t('logs.tailLinked') : t('logs.tailPaused')}
+          {following ? t('logs.tailLinked') : t('logs.tailPaused')}
         </span>
       </footer>
     </section>
