@@ -72,10 +72,10 @@ describe('Toast viewport', () => {
   it('marks error toasts as alerts with the raw message text', () => {
     render(<Toast />);
 
-    act(() => useToastStore.getState().showError('Wayfern download failed'));
+    act(() => useToastStore.getState().showError('Chrome launch failed'));
 
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('Wayfern download failed');
+    expect(alert).toHaveTextContent('Chrome launch failed');
     expect(alert.className).toContain('ram-toast--error');
   });
 

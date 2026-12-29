@@ -1,10 +1,11 @@
 import { useMemo, useState, type MouseEventHandler } from 'react';
 import { motion, useReducedMotion, type Transition } from 'framer-motion';
-import { Check, MoreHorizontal, Play, RefreshCw, StickyNote } from 'lucide-react';
+import { Check, LogIn, MoreHorizontal, Play, RefreshCw, StickyNote } from 'lucide-react';
 import { Button } from '@/components/Button';
 import { accountBadges, displayName } from '@/lib/filters';
 import { identityStyle } from '../../lib/identity';
 import { useTranslation } from '@/i18n/useTranslation';
+import { isBrowserAccount } from '@/lib/chrome';
 import type { Language, Translator } from '@/i18n';
 import type { Account, PresenceType } from '@/types/models';
 import { selectPresence, usePresenceStore } from '@/stores/presenceStore';
@@ -37,6 +38,8 @@ export interface AccountCardProps {
   onOpenMenu?: () => void;
   /** Launch/relaunch this account. */
   onLaunch?: () => void;
+  /** Open the selected account's Chrome profile for sign-in. */
+  onSignIn?: () => void;
   /**
    * Whether this presentation owns the account's shared identity tile — the
    * element the inspector's large avatar flies out of. A layoutId may only be
@@ -173,6 +176,17 @@ export function accountStatus(account: Account, t: Translator): AccountStatusInf
       instances,
       session,
       launched: true,
+    };
+  }
+  if (isBrowserAccount(account)) {
+    return {
+      tone: 'neutral',
+      code: 'WEB',
+      short: 'Chrome',
+      label: t('chrome.browserOnly'),
+      instances,
+      session: t('chrome.profileSession'),
+      launched: false,
     };
   }
   return {
@@ -351,17 +365,41 @@ function SelectionCheck({
   );
 }
 
-/** The status pill: a dot plus words, in the account's single tone. */
+/** The Chrome state doubles as the single-profile sign-in action in the roster. */
 export function AccountStatusPill({
   status,
   className,
+  onSignIn,
+  username,
 }: {
   status: AccountStatusInfo;
   className?: string;
+  onSignIn?: () => void;
+  username?: string;
 }): JSX.Element {
+  const { t } = useTranslation();
+  const classes = ['acc-status', className].filter(Boolean).join(' ');
+  if (status.code === 'WEB' && onSignIn && username) {
+    const label = t('chrome.signInAs', { name: username });
+    return (
+      <button
+        type="button"
+        className={`${classes} acc-status--login`}
+        aria-label={label}
+        title={label}
+        onClick={event => {
+          event.stopPropagation();
+          onSignIn();
+        }}
+      >
+        <LogIn size={13} aria-hidden="true" />
+        <span className="acc-status__text">{t('chrome.signIn')}</span>
+      </button>
+    );
+  }
   return (
     <span
-      className={['acc-status', className].filter(Boolean).join(' ')}
+      className={classes}
       data-tone={status.tone}
       title={status.label}
     >
@@ -429,6 +467,7 @@ export function AccountRow({
   onContextMenu,
   onOpenMenu,
   onLaunch,
+  onSignIn,
   sharedIdentity = true,
 }: AccountCardProps): JSX.Element {
   const { t, language } = useTranslation();
@@ -493,7 +532,7 @@ export function AccountRow({
         </div>
       </div>
 
-      <AccountStatusPill status={status} />
+      <AccountStatusPill status={status} username={account.username} onSignIn={selectionMode ? undefined : onSignIn} />
 
       <span
         className="acc-row__activity"
@@ -538,6 +577,7 @@ export function AccountCard({
   onContextMenu,
   onOpenMenu,
   onLaunch,
+  onSignIn,
   sharedIdentity = true,
 }: AccountCardProps): JSX.Element {
   const { t, language } = useTranslation();
@@ -579,7 +619,12 @@ export function AccountCard({
         {selectionMode ? (
           <SelectionCheck selected={selected} onSelectToggle={onSelectToggle} />
         ) : null}
-        <AccountStatusPill status={status} className="acc-card__status" />
+        <AccountStatusPill
+          status={status}
+          className="acc-card__status"
+          username={account.username}
+          onSignIn={selectionMode ? undefined : onSignIn}
+        />
         {onOpenMenu && (
           <Button
             className="acc-card__menu"
@@ -618,10 +663,17 @@ export function AccountCard({
           <dt>{t('accounts.col.activity')}</dt>
           <dd>{activity.relative}</dd>
         </div>
-        <div title={t('accounts.card.uidTitle', { id: account.userId })}>
-          <dt>UID</dt>
-          <dd className="u-num">{account.userId}</dd>
-        </div>
+        {isBrowserAccount(account) && !account.userId ? (
+          <div title={t('chrome.browserOnly')}>
+            <dt>{t('inspector.session')}</dt>
+            <dd>Chrome</dd>
+          </div>
+        ) : (
+          <div title={t('accounts.card.uidTitle', { id: account.userId })}>
+            <dt>UID</dt>
+            <dd className="u-num">{account.userId}</dd>
+          </div>
+        )}
       </dl>
 
       {note ? (

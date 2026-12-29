@@ -17,11 +17,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2" }
-# Official Tauri clipboard plugin, replacing legacy JS runtime's main-process `clipboard`
-# module for the Account_Browser_Launcher's Copy Cookie action (design "Overview"
-# rationale). Its Rust `ClipboardExt::clipboard().write_text()/read_text()` pair
-# backs the concrete `browser_launcher::TauriClipboard` (Task 13.7), and the
-# matching `clipboard-manager:*` permissions are scoped in capabilities/default.json.
+# Only the native clipboard adapter uses this plugin. Its raw read/write
+# commands are intentionally not granted to the webview.
 tauri-plugin-clipboard-manager = "2"
 # Official Tauri v2 opener plugin, the replacement for legacy JS runtime's main-process
 # `shell.openExternal`. Backs `window.rs`'s `open_external` command (Task 16.1),
@@ -48,8 +45,7 @@ tokio = { version = "1", features = ["process", "time", "sync", "rt-multi-thread
 # control features are enabled.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 
-# The official Wayfern Windows build is a large portable ZIP. Keep extraction
-# support focused on the standard Deflate method used by Chromium archives.
+# Extraction support for managed Roblox deployments.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # Microsoft's official Win32 bindings. Used here for DPAPI
@@ -60,6 +56,11 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
     "Win32_System_SystemInformation",
     # `MessageBoxW`, used by `webview2.rs` (Task 19.4) to surface a native,
     # actionable error dialog when the WebView2 runtime is missing at startup
@@ -82,28 +83,17 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 base64 = "0.22"
 getrandom = "0.2"
+# Coordinate account read/modify/write transactions across threads and app
+# processes; publish encrypted snapshots without exposing a truncated file.
+fs2 = "0.4"
+tempfile = "3"
 
 # WHATWG URL parser (the Rust implementation of the same URL spec browsers use),
 # used by `roblox_process.rs`'s launch-target parser to reproduce the legacy JS backend's
 # `new URL(...)` / `searchParams.get(...)` / `pathname` semantics faithfully.
 url = "2"
 
-# CDP (Chrome DevTools Protocol) async client, the Rust-ecosystem replacement for
-# the legacy JS build's the CDP helper (see design "Login and Account_Browser_
-# Launcher CDP flows"). Used by `browser_launcher.rs` to (a) launch a non-headless
-# Chromium for the cookie-capture login flow (`Browser::launch` + `with_head()`,
-# ported from the legacy JS backend's `puppeteerLogin`) and (b) connect to an already-running
-# Donut Browser instance over CDP for cookie injection (Task 13.4). It drives
-# Chrome over the same protocol Playwright used, so the identical
-# launch/`Network.getAllCookies` / `Network.setCookie` sequences are preserved.
-# Default feature is `bytes` only; 0.9 runs on tokio (no runtime feature flag),
-# matching this crate's existing tokio runtime.
-chromiumoxide = "0.9"
-
-# `StreamExt::next`, needed to drive chromiumoxide's `Handler` stream (the async
-# task that pumps CDP messages between this process and the browser). chromiumoxide
-# already pulls futures in transitively; this makes the `.next()` extension trait
-# available to `browser_launcher.rs` directly.
+# Stream managed Roblox deployments and read bounded local API responses.
 futures-util = "0.3"
 
 # Managed Roblox deployments are streamed to disk and verified against the

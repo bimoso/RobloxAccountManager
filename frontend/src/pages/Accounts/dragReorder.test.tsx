@@ -21,7 +21,6 @@ vi.mock('@/lib/ipc', () => ({
     reorderAccounts: vi.fn(() => Promise.resolve()),
     loadAccounts: vi.fn(() => Promise.resolve([])),
     killOneRoblox: vi.fn(() => Promise.resolve()),
-    openAccountBrowser: vi.fn(() => Promise.resolve()),
     copyAccountCookie: vi.fn(() => Promise.resolve()),
   },
 }));

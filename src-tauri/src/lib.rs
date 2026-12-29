@@ -93,34 +93,13 @@ pub mod native_helper;
 /// registered with the Tauri builder in [`run`] (Task 11.3).
 pub mod roblox_api;
 
-/// Account_Browser_Launcher (`browser_launcher.rs`), ported from the legacy JS backend's
-/// account-browser-launcher subsystem. Currently provides the Donut_Browser_API
-/// plain-HTTP transport (`donut_request`, `reqwest`-based, `Authorization: Bearer`,
-/// 5-second timeout, reproducing the legacy Donut HTTP helper's three-way
-/// `unreachable`/`http`/success classification) plus the `get_donut_base_url` /
-/// `get_donut_token` resolvers (Task 13.1), the availability preflight and Donut
-/// profile lifecycle (13.2), the CDP login/cookie-injection flows (13.3/13.4),
-/// per-account session tracking + Copy Cookie (13.5), and the command layer
-/// (Task 13.7): the `browser_open` / `browser_copy_cookie` `#[tauri::command]`
-/// wrappers (registered in [`run`]), the concrete
-/// `tauri-plugin-clipboard-manager`-backed `TauriClipboard`, and the canonical
-/// `browser://session-state` / `chrome://download-progress` event-name constants
-/// (`browser://notify` is owned by `accounts_remove` in `accounts.rs`).
+/// Manual browser launchers and account clipboard actions.
+pub mod chrome;
 pub mod browser_launcher;
-
-/// Standalone Wayfern provider: manifest resolution, streaming portable
-/// installation, per-account profiles and CDP launch/cookie injection.
-pub mod wayfern;
 
 /// BloxGen account-generation API client. Runs server-side because the webview
 /// blocks a direct `fetch` to `core.bloxgen.net` under CORS ("Failed to fetch").
 pub mod bloxgen;
-
-/// Humanized keystroke timing for the credential auto-login flow: a
-/// dependency-free, deterministic-given-a-seed delay model that jitters the
-/// per-character cadence when [`browser_launcher`] auto-fills the Roblox login
-/// form, so a bulk `user:pass` fill does not type like a bot.
-pub mod humanize;
 
 /// Windows Roblox client discovery, protocol-handler presets, release lookup,
 /// and verified managed deployment installation.
@@ -249,18 +228,6 @@ pub struct AppState {
     /// runs regardless of how many accounts are launched.
     pub watch_loop_running: Arc<AsyncMutex<bool>>,
 
-    /// Account_Browser_Launcher: accountId -> live CDP session
-    /// ([`browser_launcher::BrowserSession`], carrying the session `state`, the
-    /// backing Donut profile id / CDP port, and — once `open` — the live
-    /// connected browser + tracked page). Not persisted: it describes only the
-    /// current process's live CDP connections, exactly like the legacy JS backend's
-    /// `_browserSessions` map.
-    pub browser_sessions: Arc<AsyncMutex<HashMap<String, browser_launcher::BrowserSession>>>,
-
-    /// Prevent duplicate ~1 GB Wayfern downloads when installation and launch
-    /// are requested at the same time.
-    pub wayfern_install_lock: Arc<AsyncMutex<()>>,
-
     /// Serializes activation of a managed Roblox deployment. Package downloads
     /// are concurrent within one operation, but two installations must never
     /// race while renaming staging directories into the versions store.
@@ -294,13 +261,6 @@ pub struct AppState {
 
     /// Cached per-account auth tickets (25-second TTL).
     pub ticket_cache: Arc<AsyncMutex<HashMap<String, CachedToken>>>,
-
-    /// The cancel `Sender` for an in-progress cookie-capture login window, held
-    /// while `roblox_open_login` awaits `run_login_flow` and cleared afterward.
-    /// `login_cancel` takes and fires it to trip the flow's `cancel_rx`,
-    /// replacing the legacy JS build's `legacy one-shot IPC listener('login:cancel', ...)`. `None`
-    /// whenever no login is in progress.
-    pub login_cancel_tx: Arc<AsyncMutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 
     /// accountId -> the cookie/target its last successful launch used, so an
     /// unexpected close can be auto-relaunched. The kill paths clear entries (a
@@ -358,8 +318,6 @@ impl Default for AppState {
             watched_accounts: Arc::new(AsyncMutex::new(HashMap::new())),
             miss_counts: Arc::new(AsyncMutex::new(HashMap::new())),
             watch_loop_running: Arc::new(AsyncMutex::new(false)),
-            browser_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
-            wayfern_install_lock: Arc::new(AsyncMutex::new(())),
             roblox_deployment_install_lock: Arc::new(AsyncMutex::new(())),
             roblox_deployment_cancellations: Arc::new(AsyncMutex::new(HashMap::new())),
             mutex_proc: Arc::new(AsyncMutex::new(None)),
@@ -368,7 +326,6 @@ impl Default for AppState {
             last_launch_ts: Arc::new(Mutex::new(0)),
             csrf_cache: Arc::new(AsyncMutex::new(HashMap::new())),
             ticket_cache: Arc::new(AsyncMutex::new(HashMap::new())),
-            login_cancel_tx: Arc::new(AsyncMutex::new(None)),
             launch_params: Arc::new(Mutex::new(HashMap::new())),
             relaunching: Arc::new(Mutex::new(HashSet::new())),
             layout_pass_running: Arc::new(AtomicBool::new(false)),
@@ -392,6 +349,30 @@ fn apply_native_window_material(window: &tauri::WebviewWindow) {
 
     if let Err(err) = apply_mica(window, Some(true)) {
         eprintln!("Windows 11 Mica material unavailable: {err:?}");
+    }
+}
+
+/// Only the local frontend belongs in the privileged RAM webview.
+fn is_ram_page(url: &url::Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("http" | "https", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None) => true,
+        ("http", Some("localhost"), Some(5173)) => cfg!(not(feature = "custom-protocol")),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ram_navigation_stays_local() {
+    for url in ["http://tauri.localhost/index.html", "tauri://localhost/"] {
+        assert!(is_ram_page(&url::Url::parse(url).unwrap()));
+    }
+    for url in ["https://www.roblox.com/login", "https://tauri.localhost.example.org/",
+                "http://tauri.localhost:9999", "file:///C:/test.html", "data:text/plain,test"] {
+        assert!(!is_ram_page(&url::Url::parse(url).unwrap()));
     }
 }
 
@@ -433,6 +414,7 @@ pub fn run() {
                 .resizable(true)
                 .transparent(true)
                 .decorations(false)
+                .on_navigation(is_ram_page)
                 .initialization_script(include_str!("../preload.js"))
                 .build()?;
             #[cfg(target_os = "windows")]
@@ -463,6 +445,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accounts::accounts_load,
             accounts::accounts_add,
+            accounts::accounts_import_credentials,
             accounts::accounts_update,
             accounts::accounts_remove,
             accounts::accounts_reorder,
@@ -505,12 +488,10 @@ pub fn run() {
             native_helper::roblox_set_volume,
             native_helper::multiinstance_status,
             native_helper::antiafk_status,
-            browser_launcher::browser_open,
-            browser_launcher::browser_open_batch,
+            chrome::chrome_open,
+            chrome::chrome_open_account,
             browser_launcher::browser_copy_cookie,
             browser_launcher::browser_copy_cookies_bulk,
-            wayfern::browser_wayfern_status,
-            wayfern::browser_wayfern_install,
             roblox_installations::roblox_clients_snapshot,
             roblox_installations::roblox_installations_scan,
             roblox_installations::roblox_custom_preset_add,
@@ -524,9 +505,6 @@ pub fn run() {
             roblox_installations::roblox_deployment_cancel,
             weao::weao_versions,
             weao::weao_exploits,
-            browser_launcher::roblox_open_login,
-            browser_launcher::roblox_login_credentials,
-            browser_launcher::login_cancel,
             packages::packages_load,
             packages::packages_save,
             window::window_minimize,

@@ -28,6 +28,13 @@
   gap: var(--sp-3);
 }
 
+.launch-modal__browser {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 /* The destination strip carries a caption under each label, so its segments
    sit one step up the row grid. */
 .launch-modal .acc-seg {

@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Globe2,
   KeyRound,
   LockKeyhole,
+  LogIn,
   PencilLine,
   Play,
   RefreshCw,
@@ -14,6 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Button } from '@/components/Button';
+import { isBrowserAccount, openAccountPage } from '@/lib/chrome';
 import { displayName } from '@/lib/filters';
 import { identityStyle } from '@/lib/identity';
 import { useTranslation } from '@/i18n/useTranslation';
@@ -72,11 +76,41 @@ interface InspectorVerb {
 /** Best-effort clipboard write; resolves false when access is denied. */
 async function copyText(value: string): Promise<boolean> {
   try {
-    await navigator.clipboard?.writeText(value);
+    await navigator.clipboard.writeText(value);
     return true;
   } catch {
     return false;
   }
+}
+
+function ChromeProfileSetup({ account }: { account: Account }): JSX.Element {
+  const { t } = useTranslation();
+  const [opening, setOpening] = useState(false);
+  const [showSteps, setShowSteps] = useState(false);
+  const showError = useToastStore(state => state.showError);
+  const openTool = async (tool: 'setup' | 'passwords'): Promise<void> => {
+    if (opening) return;
+    setOpening(true);
+    const failure = await openAccountPage(account, tool);
+    setOpening(false);
+    if (tool === 'setup') setShowSteps(!failure);
+    if (failure) showError(t(failure));
+  };
+  return (
+    <>
+      <button className="acc-inspector__verb" type="button" disabled={opening} onClick={() => void openTool('passwords')}>
+        <LockKeyhole size={15} aria-hidden="true" />
+        {t('chrome.passwords')}
+      </button>
+      <button className="acc-inspector__verb" type="button" disabled={opening} onClick={() => void openTool('setup')}>
+        <KeyRound size={15} aria-hidden="true" />
+        {t(opening ? 'chrome.opening' : 'chrome.setup')}
+      </button>
+      <p className="acc-inspector__note" role={showSteps ? 'status' : undefined}>
+        {t(showSteps ? 'chrome.setupHint' : 'chrome.firstSignIn')}
+      </p>
+    </>
+  );
 }
 
 /**
@@ -148,17 +182,25 @@ export function AccountInspector({
     if (!handler) return;
     verbs.push({ id, label: text, Icon, run: () => handler(account) });
   };
-  push('quickLogin', t('accounts.menu.quickLogin'), KeyRound, actions.onQuickLogin);
-  push('reLogin', t('accounts.menu.reLogin'), RefreshCw, actions.onReLogin);
-  push('friendRequest', t('accounts.menu.friendRequest'), UserPlus, actions.onFriendRequest);
-  push('changeDisplayName', t('accounts.menu.changeDisplayName'), UserPen, actions.onChangeDisplayName);
-  push('changePassword', t('accounts.menu.changePassword'), LockKeyhole, actions.onChangePassword);
+  const browser = isBrowserAccount(account);
+  const signInLabel = t(browser && account.hasSavedPassword ? 'accounts.add.signIn' : 'accounts.menu.reLogin');
+  push('reLogin', signInLabel, LogIn, actions.onReLogin);
+  push('openBrowser', t('chrome.profile'), Globe2, actions.onOpenBrowser);
+  if (!browser) {
+    push('quickLogin', t('accounts.menu.quickLogin'), KeyRound, actions.onQuickLogin);
+    push('friendRequest', t('accounts.menu.friendRequest'), UserPlus, actions.onFriendRequest);
+    push('changeDisplayName', t('accounts.menu.changeDisplayName'), UserPen, actions.onChangeDisplayName);
+    push('changePassword', t('accounts.menu.changePassword'), LockKeyhole, actions.onChangePassword);
+  }
 
   const launchLabel = status.launched ? t('accounts.menu.relaunch') : t('accounts.menu.launch');
 
-  const handleCopyUid = (): void => {
-    void copyText(account.userId).then((ok) => {
-      if (ok) showSuccess(t('inspector.copied', { value: account.userId }));
+  const showUsername = browser && !account.userId;
+  const identifier = showUsername ? account.username : account.userId;
+  const copyLabel = t(showUsername ? 'accounts.menu.copyUsername' : 'inspector.copyUid');
+  const handleCopyIdentifier = (): void => {
+    void copyText(identifier).then((ok) => {
+      if (ok) showSuccess(t('inspector.copied', { value: identifier }));
     });
   };
 
@@ -249,17 +291,17 @@ export function AccountInspector({
 
       <dl className="acc-inspector__facts">
         <div className="acc-inspector__fact">
-          <dt>UID</dt>
+          <dt>{showUsername ? t('accounts.add.username') : 'UID'}</dt>
           <dd>
-            <code className="u-num" title={t('accounts.card.uidTitle', { id: account.userId })}>
-              {account.userId}
+            <code className="u-num" title={showUsername ? identifier : t('accounts.card.uidTitle', { id: identifier })}>
+              {identifier}
             </code>
             <button
               type="button"
               className="acc-inspector__copy"
-              aria-label={t('inspector.copyUid')}
-              title={t('inspector.copyUid')}
-              onClick={handleCopyUid}
+              aria-label={copyLabel}
+              title={copyLabel}
+              onClick={handleCopyIdentifier}
             >
               <Copy size={13} aria-hidden="true" />
             </button>
@@ -304,6 +346,7 @@ export function AccountInspector({
                 <span>{verbLabel}</span>
               </button>
             ))}
+            {browser && actions.onReLogin && <ChromeProfileSetup key={account.id} account={account} />}
           </div>
         </section>
       )}

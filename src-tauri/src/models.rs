@@ -70,10 +70,12 @@ pub struct Account {
     /// empty, so an account without saved credentials keeps its prior byte shape.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
+    /// Runtime-only provenance. A real password may itself start with an envelope tag.
+    #[serde(skip)]
+    pub password_is_plaintext: bool,
     /// The login identifier typed for this account (a username or email), which
     /// may differ from the cookie-resolved [`Self::username`] — e.g. when the
-    /// account signs in with an email. Used verbatim for re-login; falls back to
-    /// `username` when absent. Not a secret, so stored plaintext like `username`.
+    /// account signs in with an email. Stored plaintext like `username`.
     /// Omitted from the JSON when absent to preserve the prior on-disk shape.
     #[serde(rename = "loginUsername", default, skip_serializing_if = "Option::is_none")]
     pub login_username: Option<String>,

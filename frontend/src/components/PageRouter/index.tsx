@@ -1,5 +1,8 @@
 import {
   createElement,
+  lazy,
+  memo,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -18,14 +21,6 @@ import { motionDuration, navDirection, type NavDirection } from '@/lib/animation
 import { useNavigationStore, type PageId } from '@/stores/navigationStore';
 import { useTranslation } from '@/i18n/useTranslation';
 import { AccountsContainer } from '@/pages/Accounts/AccountsContainer';
-import { PackagesPage } from '@/pages/Packages';
-import { GamesPage } from '@/pages/Games';
-import ChartsPage from '@/pages/Charts';
-import WeaoPage from '@/pages/Weao';
-import Generator from '@/pages/Generator';
-import { Settings } from '@/pages/Settings';
-import { LogsPage } from '@/pages/Logs';
-import { CreditsPage } from '@/pages/Credits';
 import { PageActivityContext } from './pageActivity';
 
 /**
@@ -43,15 +38,24 @@ const PAGE_DURATION_MS = 240;
  */
 const PAGE_COMPONENTS: Record<PageId, ComponentType> = {
   accounts: AccountsContainer,
-  packages: PackagesPage,
-  games: GamesPage,
-  charts: ChartsPage,
-  weao: WeaoPage,
-  generator: Generator,
-  settings: Settings,
-  logs: LogsPage,
-  credits: CreditsPage,
+  packages: lazy(() => import('@/pages/Packages').then((m) => ({ default: m.PackagesPage }))),
+  games: lazy(() => import('@/pages/Games').then((m) => ({ default: m.GamesPage }))),
+  charts: lazy(() => import('@/pages/Charts')),
+  weao: lazy(() => import('@/pages/Weao')),
+  generator: lazy(() => import('@/pages/Generator')),
+  settings: lazy(() => import('@/pages/Settings').then((m) => ({ default: m.Settings }))),
+  logs: lazy(() => import('@/pages/Logs').then((m) => ({ default: m.LogsPage }))),
+  credits: lazy(() => import('@/pages/Credits').then((m) => ({ default: m.CreditsPage }))),
 };
+
+/** Navigation must not re-render the content of every retained page. */
+const PageContent = memo(({ pageId }: {
+  /** Page implementation to load and retain. */
+  pageId: PageId;
+}): JSX.Element => {
+  return createElement(PAGE_COMPONENTS[pageId]);
+});
+PageContent.displayName = 'PageContent';
 
 /** The resting pose every page settles into. */
 const CENTER_POSE = { x: 0, y: 0, opacity: 1 };
@@ -220,7 +224,9 @@ function PageLayer({
         data-page-active={active ? 'true' : 'false'}
         tabIndex={-1}
       >
-        {content}
+        <Suspense fallback={<div className="rk-page" aria-busy="true" aria-label={pageLabel} />}>
+          {content}
+        </Suspense>
       </motion.div>
     </PageActivityContext.Provider>
   );
@@ -288,7 +294,7 @@ export function PageRouter({ pages }: PageRouterProps): JSX.Element {
           key={pageId}
           active={pageId === activePage}
           direction={direction}
-          content={pages?.[pageId] ?? createElement(PAGE_COMPONENTS[pageId])}
+          content={pages?.[pageId] ?? <PageContent pageId={pageId} />}
           transition={transition}
           pageLabel={t('router.pageAria', { page: t(`nav.${pageId}`) })}
         />

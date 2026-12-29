@@ -11,13 +11,13 @@
  *
  *   .acc-head  — a dialog head row: the `.fm-head` block plus a trailing
  *                icon-only close button.
- *   .acc-seg   — THE segmented tab strip. AddAccountModal and LaunchModal both
+ *   .acc-seg   — THE segmented tab strip. LaunchModal and related dialogs
  *                render it, so the treatment (shell, press, selected, focus,
  *                row height) is declared exactly once. LaunchModal.tsx imports
  *                this stylesheet for it. It would live in styles/form-modal.css
  *                if that file were in this agent's ownership list.
  *
- * Everything below it is genuinely unique to the three-method wizard: the
+ * Everything below it is genuinely unique to the import dialog: the
  * moderated toggle, the batch progress meter and the run summary.
  * ==========================================================================*/
 
@@ -116,7 +116,7 @@
   background: var(--press-fill);
 }
 
-.acc-seg__tab[aria-selected='true'] {
+.acc-seg__tab:is([aria-selected='true'], [aria-pressed='true']) {
   background: var(--card-hi);
   box-shadow:
     inset 0 0 0 1px var(--line),
@@ -124,7 +124,7 @@
   color: var(--t1);
 }
 
-.acc-seg__tab[aria-selected='true'] svg {
+.acc-seg__tab:is([aria-selected='true'], [aria-pressed='true']) svg {
   color: var(--ac-text);
 }
 
@@ -229,7 +229,7 @@
 
 /* ── AddAccountModal: the wizard's own pieces ───────────────────────────── */
 
-/* The cookie / combo scratchpads are monospace, unlike the shared textarea. */
+/* The import scratchpad is monospace, unlike the shared textarea. */
 .addacc .fm-textarea {
   min-height: 132px;
   font-family: var(--mono);
@@ -242,6 +242,25 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+
+.addacc__credentials {
+  -webkit-text-security: disc;
+}
+.addacc__credentials::placeholder {
+  -webkit-text-security: none;
+}
+
+.addacc__import-actions {
+  flex-wrap: wrap;
+}
+
+.addacc__confirm {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
 }
 
 .addacc__moderated {

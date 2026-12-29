@@ -37,6 +37,7 @@
 
 import { create } from 'zustand';
 import { ipc } from '../lib/ipc';
+import { useAccountStore } from './accountStore';
 import { normalizeErrorMessage } from './toastStore';
 import type { EncryptionGateMode } from '../types/models';
 
@@ -254,7 +255,7 @@ export const useEncryptionGateStore = create<EncryptionGateState>((set, get) => 
     set(sliceFromTransition(t));
     if (t.loadAccounts && !alreadyGranted) {
       try {
-        await ipc.loadAccounts();
+        await useAccountStore.getState().load();
       } catch {
         // Access has already been granted; `lib/ipc.ts` surfaces the failure as
         // an error toast. Swallow here so init/submit resolve cleanly.

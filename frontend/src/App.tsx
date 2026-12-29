@@ -36,12 +36,13 @@
  * the individual stores and `lib/persistence.ts`; this component only ensures
  * those stores are mounted and their startup hooks fire.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
 import { PageRouter } from './components/PageRouter';
 import { LaunchModalHost } from './components/LaunchModalHost';
+import { ChromeSetupDialog } from './components/ChromeSetupDialog';
 import { EncryptionGate } from './components/EncryptionGate';
 import { Toast } from './components/Toast';
 import { useEncryptionGateStore } from './stores/encryptionGateStore';
@@ -90,16 +91,23 @@ function PageHotkey({ pageId, ordinal }: PageHotkeyProps): null {
   return null;
 }
 
+/** Keep roster updates out of the shell and its retained page tree. */
+function PresencePolling(): null {
+  const accounts = useAccountStore((state) => state.accounts);
+  const userIds = accounts.map((account) => account.userId);
+  const cookies = accounts.map((account) => account.cookie).filter(Boolean);
+  usePresencePolling(userIds, cookies);
+  return null;
+}
+
 /**
  * The composed application shell. See the module docblock for the full startup
  * sequence and gating contract.
  */
 export default function App(): JSX.Element {
   const accessGranted = useEncryptionGateStore((state) => state.accessGranted);
-  const accounts = useAccountStore((state) => state.accounts);
   const railCollapsed = useShellStore((state) => state.railCollapsed);
   const toggleRail = useShellStore((state) => state.toggleRail);
-  const shellRef = useRef<HTMLDivElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
@@ -115,19 +123,7 @@ export default function App(): JSX.Element {
   // sheen for every surface in the app. Installed here rather than per page so
   // no page can forget it, and torn down on unmount so a StrictMode
   // double-mount leaves nothing behind.
-  useEffect(() => installAliveSurface(shellRef.current), []);
-
-  // How much of the roster is actually running, as 0..1. This drives the
-  // ambient aura: idle app, calm and dark; instances up, it warms and breathes.
-  // It is a readout, not wallpaper — the previous shell animated regardless of
-  // whether anything was happening.
-  const liveRatio = useMemo(() => {
-    if (accounts.length === 0) return 0;
-    const live = accounts.filter(
-      (account) => (account.launchedInstanceCount ?? 0) > 0,
-    ).length;
-    return live / accounts.length;
-  }, [accounts]);
+  useEffect(() => installAliveSurface(), []);
 
   // ── Startup sequence (once) ──
   // Apply the persisted theme, run the Encryption_Gate init (enc_status before
@@ -181,16 +177,13 @@ export default function App(): JSX.Element {
     };
   }, []);
 
-  // ── Load accounts once access is granted (Req 7.4 / 7.7) ──
-  // The Encryption_Gate already invokes `accounts_load` on the access-granting
-  // transition to satisfy the startup ordering; loading here populates the
-  // Account_Store that the pages render from.
+  // The gate populates Account_Store on its access-granting transition.
+  // Only optional cache warm-ups belong here; a second load duplicates disk
+  // reads, decryption and IPC serialization during startup.
   useEffect(() => {
     if (!accessGranted) {
       return;
     }
-    void useAccountStore.getState().load();
-
     // Warm the *backend* caches rather than any page's own module state: an
     // `ipc` + `lib/` warm-up is what lets the shell prefetch for Settings and
     // WEAO without importing anything out of `pages/**`, which the cross-page
@@ -206,22 +199,10 @@ export default function App(): JSX.Element {
     };
   }, [accessGranted]);
 
-  // ── Real-time presence polling (Req 26) ──
-  // Poll presence for every loaded account, rotating through the loaded
-  // cookies when a poll fails. `usePresencePolling` no-ops on an empty id or
-  // cookie list, so polling only starts once accounts are loaded and access
-  // is granted.
-  const userIds = accounts.map((account) => account.userId);
-  const cookies = accounts.map((account) => account.cookie).filter(Boolean);
-  const pollUserIds = accessGranted && cookies.length > 0 ? userIds : [];
-  usePresencePolling(pollUserIds, cookies);
-
   return (
     <div
       className="app-shell"
-      ref={shellRef}
       data-rail={railCollapsed ? 'collapsed' : 'expanded'}
-      style={{ '--live-ratio': liveRatio.toFixed(3) } as CSSProperties}
     >
       <TitleBar onOpenPalette={openPalette} />
       <div className="app-body">
@@ -233,7 +214,7 @@ export default function App(): JSX.Element {
         </main>
       </div>
 
-      {accessGranted ? <LaunchModalHost /> : null}
+      {accessGranted ? <><PresencePolling /><LaunchModalHost /><ChromeSetupDialog /></> : null}
 
       {/* The Encryption_Gate modal overlays and blocks the entire app while it
           is open; it renders nothing once access is granted (Req 7.2–7.4). */}

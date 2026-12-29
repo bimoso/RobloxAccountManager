@@ -34,7 +34,7 @@ import { mapWithConcurrency } from '../lib/concurrency';
 import { ipc } from '../lib/ipc';
 import { reorder as reorderIds } from '../lib/selection';
 import { normalizeErrorMessage, useToastStore } from './toastStore';
-import type { Account } from '../types/models';
+import type { Account, AccountCredential } from '../types/models';
 import type { UnlistenFn } from '../types/window';
 
 /**
@@ -280,6 +280,7 @@ export interface AccountState {
    * @param account - The account to add.
    */
   add: (account: Account) => Promise<void>;
+  importCredentials: (entries: AccountCredential[]) => Promise<number>;
 
   /**
    * Update the changed fields of an account via `accounts_update` and update
@@ -399,6 +400,15 @@ export const useAccountStore = create<AccountState>((set, get) => ({
   add: async (account) => {
     const created = await ipc.addAccount(account);
     set((state) => ({ accounts: reconcileAddedAccount(state.accounts, created) }));
+  },
+
+  importCredentials: async (entries) => {
+    const added = await ipc.importCredentials(entries);
+    set((state) => {
+      const ids = new Set(state.accounts.map(account => account.id));
+      return { accounts: [...state.accounts, ...added.filter(account => !ids.has(account.id))] };
+    });
+    return added.length;
   },
 
   update: async (id, changedFields) => {

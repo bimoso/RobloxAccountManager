@@ -54,6 +54,7 @@
 //! from Tauri's `app_data_dir()` before calling [`load_from_dir`].
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -71,6 +72,24 @@ use crate::models::Account;
 /// the caller so this module stays testable without a live Tauri app
 /// (Requirement 11.6: same file name + per-user data location convention).
 pub const ACCOUNTS_FILE_NAME: &str = "accounts.json";
+
+/// Hold across the ENTIRE read/modify/write transaction, including crypto
+/// context resolution. Lock a stable sidecar, never the file we replace.
+/// Closing this handle releases the OS lock, including on a process crash.
+/// Call from blocking work and do not hold it across network calls or dialogs.
+pub(crate) fn lock_store(dir: &Path) -> Result<std::fs::File, String> {
+    let path = dir.join("accounts.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("Could not open the account-store lock: {e}"))?;
+    fs2::FileExt::lock_exclusive(&file)
+        .map_err(|e| format!("Could not lock the account store: {e}"))?;
+    Ok(file)
+}
 
 /// Which store a [`LoadError`] refers to, so the surfaced message can name it
 /// (Requirement 11.7: "identifying which store failed to read"). The
@@ -501,9 +520,10 @@ pub fn save_to_dir(
 ///     like `a.map(encryptAccount)`;
 ///   * the output is pretty-printed JSON with 2-space indentation, matching
 ///     `JSON.stringify(..., null, 2)`;
-///   * the write is a single, direct (non-atomic) `write`, matching
-///     `fs.writeFileSync` — no temp-file+rename is introduced, to keep the exact
-///     write semantics of the legacy JS build.
+///   * write and sync a unique temporary file beside the destination, then
+///     atomically replace it. Readers see a complete old or new snapshot.
+///     Callers must also hold [`lock_store`] across read/modify/write to avoid
+///     publishing stale snapshots that discard another mutation.
 ///
 /// Crucially, ALL accounts are encrypted into an in-memory buffer FIRST; if any
 /// one fails encryption/verification the function returns [`SaveError::Encrypt`]
@@ -536,12 +556,29 @@ pub fn save_to_file(
         message: format!("serializing the Account_Store to JSON failed: {e}"),
     })?;
 
-    // Single direct write, matching `fs.writeFileSync` (non-atomic by design).
-    std::fs::write(path, &json).map_err(|source| SaveError::Io {
+    let io_error = |source| SaveError::Io {
         store: Store::Accounts,
         path: path.to_path_buf(),
         source,
-    })?;
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut pending = tempfile::Builder::new()
+        .prefix(".accounts-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(io_error)?;
+    pending.write_all(&json).map_err(io_error)?;
+    pending.as_file().sync_all().map_err(io_error)?;
+    // `keep` clears Windows' temporary-file attribute before publication.
+    // Use std's rename, whose Windows implementation supports replacing a
+    // destination with open readers; tempfile::persist only uses MoveFileExW.
+    let (file, staging_path) = pending.keep().map_err(|e| io_error(e.error))?;
+    drop(file);
+    let staging = tempfile::TempPath::try_from_path(staging_path).map_err(io_error)?;
+    std::fs::rename(&staging, path).map_err(io_error)?;
 
     // Best-effort `{ mode: 0o600 }` on Unix; a no-op on the Windows target, just
     // as Node's mode argument is effectively ignored on Windows.
@@ -604,6 +641,7 @@ fn merge_duplicate_account(canonical: &mut Account, newer: Account) {
     }
     if !newer.password.is_empty() {
         canonical.password = newer.password;
+        canonical.password_is_plaintext = newer.password_is_plaintext;
     }
     if newer
         .login_username
@@ -823,7 +861,8 @@ pub fn update(accounts: &mut [Account], id: &str, data: &Map<String, Value>) -> 
             map.insert(key.clone(), value.clone());
         }
     }
-    let updated: Account = serde_json::from_value(merged).ok()?;
+    let mut updated: Account = serde_json::from_value(merged).ok()?;
+    updated.password_is_plaintext = data.contains_key("password") || accounts[idx].password_is_plaintext;
 
     accounts[idx] = updated.clone();
     Some(updated)
@@ -1039,12 +1078,24 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// (Requirement 11.7).
 #[tauri::command]
 pub async fn accounts_load(app: AppHandle) -> Result<Vec<Account>, String> {
-    crate::run_blocking(move || accounts_load_blocking(app)).await
+    crate::run_blocking(move || accounts_load_blocking(app).map(|accounts| {
+        accounts.into_iter().map(account_for_ui).collect()
+    })).await
+}
+
+/// Strip the stored password only at the IPC boundary. Persistence, backups
+/// and unrelated edits must retain the original value.
+fn account_for_ui(mut account: Account) -> Account {
+    let saved = !account.password.is_empty();
+    account.password = String::new();
+    account.extra.insert("hasSavedPassword".into(), Value::Bool(saved));
+    account
 }
 
 fn accounts_load_blocking(app: AppHandle) -> Result<Vec<Account>, String> {
     crate::logging::log_command_result("accounts_load", (|| {
         let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
         let CryptoContext {
             passphrase_mode,
             safe_storage_ready,
@@ -1129,24 +1180,26 @@ fn accounts_load_blocking(app: AppHandle) -> Result<Vec<Account>, String> {
 /// renderer pushes into its in-memory list.
 #[tauri::command]
 pub async fn accounts_add(app: AppHandle, account: Value) -> Result<Account, String> {
-    crate::run_blocking(move || accounts_add_blocking(app, account)).await
+    crate::run_blocking(move || accounts_add_blocking(app, account).map(account_for_ui)).await
 }
 
 fn accounts_add_blocking(app: AppHandle, account: Value) -> Result<Account, String> {
     crate::logging::log_command_result("accounts_add", (|| {
         let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
         let CryptoContext {
             passphrase_mode,
             safe_storage_ready,
             device_key,
         } = crypto_context::resolve(&dir);
 
-        let minted: Account = serde_json::from_value(mint_account_json(
+        let mut minted: Account = serde_json::from_value(mint_account_json(
             account,
             &now_millis().to_string(),
             &iso8601_utc_now(),
         ))
         .map_err(|e| format!("invalid account payload: {e}"))?;
+        minted.password_is_plaintext = true;
 
         let mut accounts = load_from_dir(&dir, passphrase_mode, safe_storage_ready, device_key)
             .map_err(|e| e.to_string())?
@@ -1157,6 +1210,59 @@ fn accounts_add_blocking(app: AppHandle, account: Value) -> Result<Account, Stri
             .map_err(|e| e.to_string())?;
         Ok(added)
     })())
+}
+
+#[derive(serde::Deserialize)]
+pub struct LocalCredential {
+    username: String,
+    password: String,
+}
+
+fn append_credentials(accounts: &mut Vec<Account>, entries: Vec<LocalCredential>) -> Result<usize, String> {
+    use std::collections::HashSet;
+    let mut names: HashSet<_> = accounts.iter().map(|a| a.username.trim().to_ascii_lowercase()).collect();
+    let mut ids: HashSet<_> = accounts.iter().map(|a| a.id.clone()).collect();
+    let mut next_id = now_millis();
+    let created = iso8601_utc_now();
+    let start = accounts.len();
+    for (index, entry) in entries.into_iter().enumerate() {
+        let name = entry.username.trim();
+        if name.is_empty() || name.len() > 20 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || entry.password.is_empty() || entry.password.contains(['\r', '\n']) {
+            return Err(format!("Invalid credential entry {}", index + 1));
+        }
+        if !names.insert(name.to_ascii_lowercase()) { continue; }
+        let id = loop {
+            let id = next_id.to_string();
+            next_id += 1;
+            if ids.insert(id.clone()) { break id; }
+        };
+        accounts.push(Account {
+            id, username: name.to_owned(), user_id: String::new(), nickname: String::new(),
+            cookie: String::new(), password: entry.password, password_is_plaintext: true,
+            login_username: None, created_at: created.clone(), last_used: None,
+            donut_profile_id: None, donut_profile_pending_delete: false,
+            extra: Map::from_iter([("browserOnly".into(), Value::Bool(true))]),
+        });
+    }
+    Ok(start)
+}
+
+/// Import into the local vault in one transaction. Existing accounts take precedence.
+#[tauri::command]
+pub async fn accounts_import_credentials(app: AppHandle, entries: Vec<LocalCredential>) -> Result<Vec<Account>, String> {
+    crate::run_blocking(move || {
+        let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
+        let ctx = crypto_context::resolve(&dir);
+        let mut accounts = load_from_dir(&dir, ctx.passphrase_mode, ctx.safe_storage_ready, ctx.device_key)
+            .map_err(|e| e.to_string())?.accounts;
+        let start = append_credentials(&mut accounts, entries)?;
+        if start == accounts.len() { return Ok(Vec::new()); }
+        save_to_dir(&dir, &accounts, ctx.passphrase_mode, ctx.safe_storage_ready, ctx.device_key)
+            .map_err(|e| e.to_string())?;
+        Ok(accounts.split_off(start).into_iter().map(account_for_ui).collect())
+    }).await
 }
 
 /// `accounts:update` — merge a partial update into an existing account.
@@ -1178,7 +1284,9 @@ pub async fn accounts_update(
     id: String,
     data: Map<String, Value>,
 ) -> Result<Option<Account>, String> {
-    crate::run_blocking(move || accounts_update_blocking(app, id, data)).await
+    crate::run_blocking(move || {
+        accounts_update_blocking(app, id, data).map(|result| result.map(account_for_ui))
+    }).await
 }
 
 fn accounts_update_blocking(
@@ -1188,6 +1296,7 @@ fn accounts_update_blocking(
 ) -> Result<Option<Account>, String> {
     crate::logging::log_command_result("accounts_update", (|| {
         let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
         let CryptoContext {
             passphrase_mode,
             safe_storage_ready,
@@ -1241,6 +1350,7 @@ pub async fn accounts_remove(app: AppHandle, id: String) -> Result<RemoveResult,
 fn accounts_remove_blocking(app: AppHandle, id: String) -> Result<RemoveResult, String> {
     crate::logging::log_command_result("accounts_remove", (|| {
         let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
         let CryptoContext {
             passphrase_mode,
             safe_storage_ready,
@@ -1297,6 +1407,7 @@ pub async fn accounts_reorder(app: AppHandle, ids: Vec<String>) -> Result<bool, 
 fn accounts_reorder_blocking(app: AppHandle, ids: Vec<String>) -> Result<bool, String> {
     crate::logging::log_command_result("accounts_reorder", (|| {
         let dir = store_dir(&app)?;
+        let _transaction = lock_store(&dir)?;
         let CryptoContext {
             passphrase_mode,
             safe_storage_ready,
@@ -1366,10 +1477,18 @@ pub async fn accounts_export_encrypted(
         safe_storage_ready,
         device_key,
     } = crypto_context::resolve(&dir);
-    let accounts = load_from_dir(&dir, passphrase_mode, safe_storage_ready, device_key)
+    let mut accounts = load_from_dir(&dir, passphrase_mode, safe_storage_ready, device_key)
         .map_err(|e| e.to_string())?
         .accounts;
 
+    // Only a successfully decrypted, literal tag needs disambiguation in a
+    // backup. Older backups can carry undecryptable ciphertext verbatim.
+    for account in &mut accounts {
+        account.extra.remove("_backupLiteralPassword");
+        if account.password_is_plaintext && crate::encryption::is_encrypted(&account.password) {
+            account.extra.insert("_backupLiteralPassword".into(), Value::Bool(true));
+        }
+    }
     let json = serde_json::to_string(&accounts).map_err(|e| e.to_string())?;
     let key = derive_scrypt_key(&passphrase)?;
     let blob = encrypt_gcm(&json, &key, "gs")?;
@@ -1412,8 +1531,8 @@ pub async fn accounts_import_encrypted(
 
     let dir_for_job = dir.clone();
     let source_for_job = source.clone();
-    let prepared = tauri::async_runtime::spawn_blocking(
-        move || -> Result<(Vec<Account>, Vec<Account>), String> {
+    let (added, skipped) = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(usize, usize), String> {
             let blob = std::fs::read_to_string(&source_for_job).map_err(|e| e.to_string())?;
             let rest = blob
                 .strip_prefix("gs:")
@@ -1424,6 +1543,9 @@ pub async fn accounts_import_encrypted(
             let incoming: Vec<Account> =
                 serde_json::from_str(&json).map_err(|e| e.to_string())?;
 
+            // Keep the crypto context, merge and save in one transaction. The
+            // dialog and backup decryption above do not need the store lock.
+            let _transaction = lock_store(&dir_for_job)?;
             let CryptoContext {
                 passphrase_mode,
                 safe_storage_ready,
@@ -1434,48 +1556,36 @@ pub async fn accounts_import_encrypted(
             // format before merging (DPAPI in safe mode; the session/machine
             // `gs:` key otherwise).
             let mut decrypted_incoming = Vec::with_capacity(incoming.len());
-            for account in &incoming {
+            for mut account in incoming {
+                account.password_is_plaintext = account.extra.remove("_backupLiteralPassword") == Some(Value::Bool(true));
                 decrypted_incoming.push(
-                    encrypt_account(account, passphrase_mode, safe_storage_ready, device_key)?,
+                    encrypt_account(&account, passphrase_mode, safe_storage_ready, device_key)?,
                 );
             }
-            Ok((incoming, decrypted_incoming))
+            let current = load_from_dir(&dir_for_job, passphrase_mode, safe_storage_ready, device_key)
+                .map_err(|e| e.to_string())?
+                .accounts;
+            let mut added = 0usize;
+            let mut skipped = 0usize;
+            let mut merged = current.clone();
+            for account in decrypted_incoming {
+                let duplicate = (!account.user_id.is_empty()
+                    && current.iter().any(|existing| existing.user_id == account.user_id))
+                    || current.iter().any(|existing| existing.username == account.username);
+                if duplicate {
+                    skipped += 1;
+                    continue;
+                }
+                merged.push(account);
+                added += 1;
+            }
+            save_to_dir(&dir_for_job, &merged, passphrase_mode, safe_storage_ready, device_key)
+                .map_err(|e| e.to_string())?;
+            Ok((added, skipped))
         },
     )
     .await
     .map_err(|e| format!("the import job could not run: {e}"))??;
-
-    let (incoming, resealed) = prepared;
-    let CryptoContext {
-        passphrase_mode,
-        safe_storage_ready,
-        device_key,
-    } = crypto_context::resolve(&dir);
-    let current = load_from_dir(&dir, passphrase_mode, safe_storage_ready, device_key)
-        .map_err(|e| e.to_string())?
-        .accounts;
-
-    let mut added = 0usize;
-    let mut skipped = 0usize;
-    let mut merged = current.clone();
-    for account in resealed {
-        let original = incoming
-            .iter()
-            .find(|candidate| candidate.id == account.id)
-            .expect("resealed entry mirrors its incoming source");
-        let duplicate = (!original.user_id.is_empty()
-            && current.iter().any(|existing| existing.user_id == original.user_id))
-            || current.iter().any(|existing| existing.username == original.username);
-        if duplicate {
-            skipped += 1;
-            continue;
-        }
-        merged.push(account);
-        added += 1;
-    }
-
-    save_to_dir(&dir, &merged, passphrase_mode, safe_storage_ready, device_key)
-        .map_err(|e| e.to_string())?;
 
     Ok(Some(ImportAccountsResult {
         path: source.display().to_string(),
@@ -1767,6 +1877,100 @@ mod write_tests {
     // ── save_to_file ────────────────────────────────────────────────────────
 
     #[test]
+    fn atomic_save_keeps_open_readers_on_the_complete_previous_snapshot() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = accounts_path_in(dir.path());
+        let old = vec![account("keep", &"x".repeat(32_000), "gs:aa:bb:cc")];
+        save_to_dir(dir.path(), &old, LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+
+        // Shrinking a direct write used to truncate the same file the reader
+        // had opened. Replacement must leave that handle's snapshot intact.
+        save_to_dir(dir.path(), &[], LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+        let mut snapshot = Vec::new();
+        reader.read_to_end(&mut snapshot).unwrap();
+        assert_eq!(snapshot, before);
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_save_failed_replacement_preserves_store_and_cleans_temp_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = accounts_path_in(dir.path());
+        save_to_dir(dir.path(), &[account("keep", "Keep", "")], LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // Deny FILE_SHARE_DELETE so Windows rejects the final replacement.
+        let _reader = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap();
+        assert!(save_to_dir(dir.path(), &[], LOCKED.0, LOCKED.1, LOCKED.2).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn concurrent_account_transactions_preserve_additions_updates_and_removals() {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        let initial: Vec<_> = (0..12).map(|i| account(&format!("old-{i}"), "Old", "")).collect();
+        save_to_dir(dir.path(), &initial, LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+        let start = Arc::new(Barrier::new(12));
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let start = start.clone();
+                let dir = dir.path();
+                scope.spawn(move || {
+                    start.wait();
+                    let _transaction = lock_store(dir).unwrap();
+                    let mut rows = load_from_dir(dir, LOCKED.0, LOCKED.1, LOCKED.2).unwrap().accounts;
+                    // Widen the old read/write race deliberately.
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    assert!(remove(&mut rows, &format!("old-{i}")).is_some());
+                    let id = format!("new-{i}");
+                    add(&mut rows, account(&id, "New", "")).unwrap();
+                    update(&mut rows, &id, json!({"gameTarget": format!("{i}"), "lastUsed": "updated"}).as_object().unwrap()).unwrap();
+                    save_to_dir(dir, &rows, LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+                });
+            }
+        });
+        let rows = load_from_dir(dir.path(), LOCKED.0, LOCKED.1, LOCKED.2).unwrap().accounts;
+        assert_eq!(rows.len(), 12);
+        for i in 0..12 {
+            let row = rows.iter().find(|row| row.id == format!("new-{i}")).unwrap();
+            assert_eq!(row.last_used.as_deref(), Some("updated"));
+            assert_eq!(row.extra["gameTarget"], json!(format!("{i}")));
+        }
+    }
+
+    #[test]
+    fn concurrent_snapshot_readers_never_observe_partial_json() {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        save_to_dir(dir.path(), &[], LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+        let start = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            let start_reader = start.clone();
+            let dir = dir.path();
+            scope.spawn(move || {
+                start_reader.wait();
+                for _ in 0..200 {
+                    let loaded = load_from_dir(dir, LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+                    assert!(loaded.accounts.len() <= 1);
+                    std::thread::yield_now();
+                }
+            });
+            start.wait();
+            for i in 0..40 {
+                let _transaction = lock_store(dir).unwrap();
+                let rows = if i % 2 == 0 { vec![account("id", &"x".repeat(32_000), "")] } else { vec![] };
+                save_to_dir(dir, &rows, LOCKED.0, LOCKED.1, LOCKED.2).unwrap();
+            }
+        });
+    }
+
+    #[test]
     fn save_then_load_round_trips_and_writes_enc_marker() {
         // Empty and already-tagged cookies need no key, so this is deterministic
         // cross-platform. The `cbc:`/`gs:` cookies are left untouched by
@@ -1855,6 +2059,52 @@ mod write_tests {
         // Store untouched: same length, same original entry.
         assert_eq!(ids_of(&store), ids_of(&before));
         assert_eq!(store[0].nickname, "Original");
+    }
+
+    #[test]
+    fn batch_credentials_skip_existing_names_and_encrypt_literal_password_tags() {
+        let _session = crate::encryption::session_tests::guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut current = vec![account("original", "My label", "")];
+        current[0].username = "First".into();
+        let entries = [("FIRST", "ignored"), ("Second", "gs:literal,password"), ("second", "ignored")];
+        let entries = entries.into_iter().map(|(n,p)| LocalCredential {
+            username: n.into(), password: p.into(),
+        }).collect();
+        assert_eq!(append_credentials(&mut current, entries).unwrap(), 1);
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[0].nickname, "My label");
+        assert!(current[0].password.is_empty());
+        assert_ne!(current[0].id, current[1].id);
+        let key = Some([7u8; 32]);
+        save_to_dir(tmp.path(), &current, false, false, key).unwrap();
+        let mut loaded = load_from_dir(tmp.path(), false, false, key).unwrap().accounts;
+        assert_eq!(loaded[1].password, "gs:literal,password");
+        let id = loaded[1].id.clone();
+        update(&mut loaded, &id, &Map::from_iter([("notes".into(), json!("edited"))])).unwrap();
+        save_to_dir(tmp.path(), &loaded, false, false, key).unwrap();
+        let disk = std::fs::read_to_string(accounts_path_in(tmp.path())).unwrap();
+        assert!(!disk.contains("literal,password"));
+        assert_eq!(load_from_dir(tmp.path(), false, false, key).unwrap().accounts[1].password, "gs:literal,password");
+        assert!(account_for_ui(loaded.pop().unwrap()).password.is_empty());
+    }
+
+    #[test]
+    fn stored_password_is_absent_from_ui_and_survives_metadata_edits() {
+        let mut original = account("row", "Name", "");
+        original.password = "test-placeholder".to_string();
+        let mut store = vec![original];
+        let changes = Map::from_iter([("nickname".into(), Value::String("Other".into()))]);
+        let updated = update(&mut store, "row", &changes).unwrap();
+        let rendered = serde_json::to_value(account_for_ui(updated)).unwrap();
+        assert!(rendered.get("password").is_none());
+        assert_eq!(rendered["hasSavedPassword"], true);
+        assert_eq!(store[0].password, "test-placeholder");
+        assert!(!store[0].extra.contains_key("hasSavedPassword"));
+        let clear = Map::from_iter([("password".into(), Value::String(String::new()))]);
+        let cleared = account_for_ui(update(&mut store, "row", &clear).unwrap());
+        assert_eq!(cleared.extra["hasSavedPassword"], false);
+        assert!(store[0].password.is_empty());
     }
 
     #[test]
@@ -2455,6 +2705,7 @@ mod reorder_prop_tests {
             nickname: format!("Nick {id}"),
             cookie: String::new(),
             password: String::new(),
+            password_is_plaintext: false,
             login_username: None,
             created_at: "2024-01-01T00:00:00.000Z".to_string(),
             last_used: None,

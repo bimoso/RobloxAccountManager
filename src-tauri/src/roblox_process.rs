@@ -2395,6 +2395,10 @@ fn touch_last_used(app: &AppHandle, account_id: &str) -> (Option<String>, Option
         Ok(d) => d,
         Err(_) => return (None, None),
     };
+    let _transaction = match crate::accounts::lock_store(&dir) {
+        Ok(guard) => guard,
+        Err(_) => return (None, None),
+    };
     let ctx = crate::crypto_context::resolve(&dir);
     let mut accounts = match crate::accounts::load_from_dir(
         &dir,
@@ -2567,7 +2571,13 @@ async fn do_launch(
             },
         );
 
-    let (username, user_id) = touch_last_used(app, account_id);
+    let app_for_save = app.clone();
+    let id_for_save = account_id.to_owned();
+    let (username, user_id) = tokio::task::spawn_blocking(move || {
+        touch_last_used(&app_for_save, &id_for_save)
+    })
+    .await
+    .unwrap_or((None, None));
     let pid = state
         .account_pids
         .lock()

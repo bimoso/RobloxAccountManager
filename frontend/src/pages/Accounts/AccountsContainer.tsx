@@ -7,8 +7,7 @@ import { useToastStore } from '@/stores/toastStore';
 import { useTranslation } from '@/i18n/useTranslation';
 import { displayName } from '@/lib/filters';
 import type { Account } from '@/types/models';
-import { normalizeCredentialLogin } from './addAccount';
-import { reLoginAccount } from './reLogin';
+import { openAccountPage } from '@/lib/chrome';
 import { Accounts } from './index';
 import { AddAccountModal } from './AddAccountModal';
 import { EditAccountModal } from './EditAccountModal';
@@ -214,53 +213,13 @@ export function AccountsContainer(): JSX.Element {
     [showSuccess, showError, t],
   );
 
-  const handleOpenBrowsers = useCallback((selected: Account[]): void => {
-    void (async () => {
-      try {
-        const result = await ipc.openAccountBrowsers(selected.map((account) => account.id));
-        if (result.opened === result.total) {
-          showSuccess(
-            result.total === 1
-              ? t('accounts.browsers.openedOne')
-              : t('accounts.browsers.openedMany', { count: result.opened }),
-          );
-          return;
-        }
-
-        const firstFailure = result.results.find((item) => !item.ok);
-        const account = firstFailure
-          ? selected.find((candidate) => candidate.id === firstFailure.accountId)
-          : undefined;
-        const who = account?.nickname?.trim() || account?.username;
-        const detail = firstFailure?.error?.trim();
-        showError(
-          `${t('accounts.browsers.mixed', { ok: result.opened, total: result.total })}${
-            detail ? ` · ${who ? `${who}: ` : ''}${detail}` : '.'
-          }`,
-        );
-      } catch {
-        // The centralized IPC layer already surfaced rejected commands.
-      }
-    })();
-  }, [showSuccess, showError, t]);
-
-  // Re-login is explicit: always open the credential-login browser and refresh
-  // the cookie instead of short-circuiting merely because the old cookie works.
-  const handleReLogin = useCallback(
-    async (account: Account): Promise<void> => {
-      const result = await reLoginAccount(account, {
-        login: async (username, password) =>
-          normalizeCredentialLogin(await ipc.loginCredentials(username, password)),
-        update,
-      });
-      if (result.status === 'refreshed') {
-        showSuccess(result.message);
-      } else {
-        showError(result.message);
-      }
-    },
-    [update, showSuccess, showError],
-  );
+  const handleOpenBrowser = useCallback((account: Account, page: 'login' | 'home') => {
+    void openAccountPage(account, page).then((error) => {
+      if (error === 'chrome.cancelled') return;
+      if (error) showError(t(error));
+      else if (page === 'login') showSuccess(t('chrome.continue', { name: account.username }));
+    });
+  }, [showError, showSuccess, t]);
 
   return (
     <>
@@ -270,7 +229,8 @@ export function AccountsContainer(): JSX.Element {
         onLaunch={(account) => useLaunchIntentStore.getState().open({ accountIds: [account.id] })}
         onEdit={(account) => setEditAccount(account)}
         onQuickLogin={(account) => setQuickLoginAccount(account)}
-        onReLogin={(account) => void handleReLogin(account)}
+        onReLogin={(account) => handleOpenBrowser(account, 'login')}
+        onOpenBrowser={(account) => handleOpenBrowser(account, 'home')}
         onFriendRequest={(account) => setFriendAccounts([account])}
         onChangeDisplayName={(account) => setDisplayNameAccount(account)}
         onChangePassword={(account) => setPasswordAccount(account)}
@@ -279,15 +239,12 @@ export function AccountsContainer(): JSX.Element {
         onFriendRequestSelected={(selected) => setFriendAccounts(selected)}
         onNotesSelected={(selected) => setNotesAccounts(selected)}
         onCopyCookiesSelected={handleCopyCookies}
-        onOpenBrowsersSelected={handleOpenBrowsers}
       />
 
       <AddAccountModal
         open={addOpen}
         onClose={() => setAddOpen(false)}
         onAdd={add}
-        accounts={accounts}
-        onUpdate={update}
       />
 
       <EditAccountModal

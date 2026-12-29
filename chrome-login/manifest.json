@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "RAM Login",
+  "version": "1.1.0",
+  "description": "Suggest your Roblox username or continue when Chrome has already autofilled both fields for the selected account.",
+  "permissions": ["storage"],
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [{
+    "matches": ["https://www.roblox.com/login*", "https://www.roblox.com/*/login*"],
+    "js": ["login.js"],
+    "run_at": "document_idle"
+  }]
+}

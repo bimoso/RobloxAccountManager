@@ -49,7 +49,6 @@ import { useTranslation } from '@/i18n/useTranslation';
 import type { Translator } from '@/i18n';
 import {
   normalizeBloxGenResponse,
-  normalizeCredentialLoginOutcome,
   runGeneratorPipeline,
   type GeneratorPhase,
   type GeneratorPipelineFailure,
@@ -195,9 +194,6 @@ export default function Generator(): JSX.Element {
   const [clearing, setClearing] = useState(false);
   const [acceptModerated, setAcceptModerated] = useState(
     () => getPersisted<boolean>(PERSISTENCE_KEYS.acceptModerated) === true,
-  );
-  const [retryCredentials, setRetryCredentials] = useState(
-    () => getPersisted<boolean>(PERSISTENCE_KEYS.generatorRetryCredentials) === true,
   );
   const [stock, setStock] = useState<BloxGenStockEntry[] | null>(() => stockCache.get() ?? null);
   const [stockLoading, setStockLoading] = useState(stockCache.get() === undefined);
@@ -351,9 +347,6 @@ export default function Generator(): JSX.Element {
       add: addAccount,
       onPhase: setPhase,
       acceptModerated,
-      retryWithCredentials: retryCredentials,
-      loginWithCredentials: async (username, password) =>
-        normalizeCredentialLoginOutcome(await ipc.loginCredentials(username, password)),
     });
     persistHistoryEntry(outcome.historyEntry);
     // A generation consumes stock and can deplete a type, so re-read it rather
@@ -362,12 +355,7 @@ export default function Generator(): JSX.Element {
 
     if (outcome.ok) {
       setPhase('success');
-      if (outcome.usedCredentials) {
-        showSuccess(
-          t('gen.addedToAccounts', { name: outcome.validation.username }) +
-            ' (con user/contraseña)',
-        );
-      } else if (outcome.moderated) {
+      if (outcome.moderated) {
         // Resolve the moderation type (permanent vs temporary) for the toast.
         const info = normalizeModerationInfo(
           await ipc.moderationInfo(outcome.generated.username).catch(() => null),
@@ -383,16 +371,11 @@ export default function Generator(): JSX.Element {
       setPhase('error');
       showError(outcome.message);
     }
-  }, [acceptModerated, retryCredentials, addAccount, effectiveSelection, stock, refreshStock, navigate, persistHistoryEntry, showError, showSuccess, t]);
+  }, [acceptModerated, addAccount, effectiveSelection, stock, refreshStock, navigate, persistHistoryEntry, showError, showSuccess, t]);
 
   const handleToggleModerated = useCallback((next: boolean) => {
     setAcceptModerated(next);
     setPersisted(PERSISTENCE_KEYS.acceptModerated, next);
-  }, []);
-
-  const handleToggleRetryCredentials = useCallback((next: boolean) => {
-    setRetryCredentials(next);
-    setPersisted(PERSISTENCE_KEYS.generatorRetryCredentials, next);
   }, []);
 
   const handleClear = useCallback(async () => {
@@ -676,21 +659,6 @@ export default function Generator(): JSX.Element {
                 checked={acceptModerated}
                 onChange={handleToggleModerated}
                 aria-label={t('gen.moderatedAria')}
-              />
-            </label>
-
-            <label className="rk-row gen-opt">
-              <span className="rk-row__main">
-                <span className="rk-row__title">Reintentar con user y contraseña</span>
-                <span className="rk-row__meta">
-                  Si la cookie generada falla, inicia sesión con el user:pass de BloxGen para
-                  conseguir una cookie válida.
-                </span>
-              </span>
-              <Switch
-                checked={retryCredentials}
-                onChange={handleToggleRetryCredentials}
-                aria-label={t('gen.retryAria')}
               />
             </label>
           </div>

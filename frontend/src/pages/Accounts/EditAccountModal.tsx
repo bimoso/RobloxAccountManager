@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Modal } from '@/components/Modal';
 import { useTranslation } from '@/i18n/useTranslation';
+import { isBrowserAccount } from '@/lib/chrome';
 import type { Account } from '@/types/models';
 import {
   computeChangedFields,
@@ -68,15 +69,20 @@ export function EditAccountModal({
   const [initial, setInitial] = useState<EditFormValues>(empty);
   const [values, setValues] = useState<EditFormValues>(empty);
   const [saving, setSaving] = useState(false);
+  const [clearPassword, setClearPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Preload the form from the account each time the modal opens (Req 14.1).
   useEffect(() => {
-    if (!open || !account) return;
+    if (!open || !account) {
+      setValues((current) => current.password ? { ...current, password: '' } : current);
+      return;
+    }
     const preloaded = editFormInitialValues(account);
     setInitial(preloaded);
     setValues(preloaded);
     setSaving(false);
+    setClearPassword(false);
     setError(null);
   }, [open, account]);
 
@@ -97,6 +103,7 @@ export function EditAccountModal({
       password: values.password,
     };
     const changedFields = computeChangedFields(initial, finalValues);
+    if (clearPassword && account.hasSavedPassword) changedFields.password = '';
 
     // Nothing changed: no IPC call, just close (Req 14.2 fires only for changes).
     if (Object.keys(changedFields).length === 0) {
@@ -172,17 +179,32 @@ export function EditAccountModal({
           />
         </label>
 
-        <label className="fm-field">
-          {t('accounts.edit.password')}
-          <input
-            className="fm-input"
-            type="password"
-            value={values.password}
-            placeholder={t('accounts.edit.passwordPlaceholder')}
-            autoComplete="new-password"
-            onChange={(event) => setField('password', event.target.value)}
-          />
-        </label>
+        {account && (!isBrowserAccount(account) || account.hasSavedPassword) && (
+          <label className="fm-field">
+            {t('accounts.edit.password')}
+            <input
+              className="fm-input"
+              type="password"
+              value={values.password}
+              placeholder={t(account.hasSavedPassword ? 'accounts.edit.keepPassword' : 'accounts.edit.passwordPlaceholder')}
+              autoComplete="new-password"
+              disabled={clearPassword}
+              onChange={(event) => setField('password', event.target.value)}
+            />
+          </label>
+        )}
+        {account?.hasSavedPassword && (
+          <label className="fm-hint">
+            <input
+              type="checkbox"
+              checked={clearPassword}
+              onChange={(event) => {
+                setClearPassword(event.target.checked);
+                setField('password', '');
+              }}
+            /> {t('accounts.edit.clearPassword')}
+          </label>
+        )}
 
         {error && <p className="fm-error">{error}</p>}
 

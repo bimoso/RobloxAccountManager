@@ -2411,7 +2411,7 @@ fn directory_size(path: &Path) -> u64 {
 
 /// Reclaim assembled-but-never-activated deployment trees.
 ///
-/// Same convention and same failure mode as the Wayfern staging store: the name
+/// The staging directory name
 /// carries the PID that created it, and anything left by an earlier run of the
 /// app has a PID that will never match the current one again, so a per-PID
 /// filter alone never reclaimed it. A directory belonging to a live process is

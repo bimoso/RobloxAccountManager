@@ -182,55 +182,6 @@ describe('BloxGen generation pipeline', () => {
     expect(outcome.historyEntry.message).toContain('5s');
   });
 
-  it('falls back to user:pass login when the cookie is rejected and the toggle is on', async () => {
-    const generate = vi.fn().mockResolvedValue(
-      generated({
-        success: true,
-        data: { username: 'GenUser', password: 'gen-pass', cookie: 'dead-cookie' },
-      }),
-    );
-    // Roblox rejects the generated cookie.
-    const validate = vi.fn().mockResolvedValue({ ok: false, reason: 'expired' });
-    const add = vi.fn().mockResolvedValue(undefined);
-    const loginWithCredentials = vi.fn().mockResolvedValue({
-      success: true,
-      cookie: 'fresh-cookie',
-      username: 'RobloxUser',
-      userId: '77',
-    });
-
-    // OFF → no fallback, validate failure.
-    const off = await runGeneratorPipeline('BLOX-test', {
-      generate,
-      validate,
-      add,
-      loginWithCredentials,
-      now: () => new Date('2026-07-13T00:00:00.000Z'),
-    });
-    expect(off).toMatchObject({ ok: false, failedAt: 'validate' });
-    expect(loginWithCredentials).not.toHaveBeenCalled();
-
-    // ON → logs in with the generated user:pass and adds the fresh cookie.
-    const on = await runGeneratorPipeline('BLOX-test', {
-      generate,
-      validate,
-      add,
-      retryWithCredentials: true,
-      loginWithCredentials,
-      now: () => new Date('2026-07-13T00:00:00.000Z'),
-    });
-    expect(loginWithCredentials).toHaveBeenCalledWith('GenUser', 'gen-pass');
-    expect(on).toMatchObject({ ok: true, usedCredentials: true });
-    expect(add).toHaveBeenCalledWith(
-      expect.objectContaining({
-        username: 'RobloxUser',
-        cookie: 'fresh-cookie',
-        loginUsername: 'GenUser',
-        password: 'gen-pass',
-      }),
-    );
-  });
-
   it('reports a service outage when the host answers with a non-BloxGen body', async () => {
     // Railway's edge fallback when no app is deployed at core.bloxgen.net: a 404
     // whose body has no `success` field, so it never came from the API itself.

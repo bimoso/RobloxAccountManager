@@ -12,9 +12,11 @@ import type { LucideIcon } from 'lucide-react';
 import {
   BookmarkPlus,
   Check,
+  Globe2,
   Home,
   Clock3,
   KeyRound,
+  LogIn,
   MapPin,
   RadioTower,
   Rocket,
@@ -25,6 +27,7 @@ import {
 import { Button } from '@/components/Button';
 import { Modal } from '@/components/Modal';
 import { ipc } from '@/lib/ipc';
+import { isBrowserAccount, openAccountPage } from '@/lib/chrome';
 import { parsePrivateServerLink } from '@/lib/privateServers';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { Account } from '@/types/models';
@@ -81,6 +84,8 @@ const TABS: readonly DestinationTab[] = [
   { dest: 'player', label: 'Jugador', caption: 'Seguir usuario', Icon: UserRoundSearch },
   { dest: 'private', label: 'Privado', caption: 'Enlace de acceso', Icon: KeyRound },
 ];
+
+const BROWSER_TABS = TABS.filter(({ dest }) => dest === 'home' || dest === 'place');
 
 function previewCookie(accounts: Account[]): string {
   return accounts.find((account) => account.cookie)?.cookie ?? '';
@@ -167,6 +172,8 @@ export function LaunchModal({
     ipc.launchRoblox(account.id, account.cookie, target));
   const getDetails = fetchGameDetails ?? ipc.getGameDetails;
   const cookie = useMemo(() => previewCookie(accounts), [accounts]);
+  const browserOnly = accounts.some(isBrowserAccount);
+  const tabs = browserOnly ? BROWSER_TABS : TABS;
   const target = buildLaunchTarget(tab, inputs);
   const seedPrivateLink = seed?.privateServer?.link;
   const privateLink = inputs.privateLink.trim();
@@ -193,6 +200,13 @@ export function LaunchModal({
     setPreviewLoading(false);
     setPrivateName('');
 
+    if (browserOnly && seedPrivateLink) {
+      setTab('home');
+      setInputs(EMPTY_LAUNCH_INPUTS);
+      setError(t('chrome.destinations'));
+      return;
+    }
+
     if (seed?.placeId) {
       if (seedPrivateLink) {
         setTab('private');
@@ -208,6 +222,12 @@ export function LaunchModal({
       const saved =
         typeof accounts[0].gameTarget === 'string' ? accounts[0].gameTarget.trim() : '';
       if (saved) {
+        if (browserOnly && (parsePrivateServerLink(saved) || seedSavedPlaceTarget(saved).jobId)) {
+          setTab('home');
+          setInputs(EMPTY_LAUNCH_INPUTS);
+          setError(t('chrome.destinations'));
+          return;
+        }
         if (/privateServerLinkCode=/.test(saved)) {
           setTab('private');
           setInputs({ ...EMPTY_LAUNCH_INPUTS, privateLink: saved });
@@ -222,7 +242,7 @@ export function LaunchModal({
 
     setTab('home');
     setInputs(EMPTY_LAUNCH_INPUTS);
-  }, [open, accounts, seed?.placeId, seedPrivateLink]);
+  }, [open, accounts, seed?.placeId, seedPrivateLink, browserOnly, t]);
 
   useEffect(() => {
     if (!open || (tab !== 'place' && tab !== 'private')) {
@@ -283,7 +303,16 @@ export function LaunchModal({
           : !placeId
             ? 'Para usar Job ID, escribe un Place ID o una URL /games/ válida.'
             : null;
-  const canLaunch = target !== undefined && !launching && n > 0 && !jobIdIssue;
+  const browserTarget = tab === 'home' ? 'home'
+    : tab === 'place' && !jobId && !parsePrivateServerLink(place) &&
+        !/[?&](?:gameId|gameInstanceId|jobId)=/i.test(place)
+      ? placeId
+      : undefined;
+  const browserIssue = !browserOnly ? null
+    : n > 1 ? t('chrome.one')
+    : !browserTarget && place ? t('chrome.destinations') : null;
+  const canLaunch = target !== undefined && !launching && n > 0 && !jobIdIssue &&
+    (!browserOnly || (n === 1 && Boolean(browserTarget)));
   // A `/games/<id>?privateServerLinkCode=` link can be filed under its game
   // from here; a share link does not name its game, so it is saved from the
   // Games page where the user picks the game explicitly.
@@ -338,8 +367,27 @@ export function LaunchModal({
     if (!launching) onClose();
   };
 
+  const openBrowser = async (destination: string): Promise<void> => {
+    if (launching || n !== 1) return;
+    setLaunching(true);
+    const failure = await openAccountPage(accounts[0], destination);
+    setLaunching(false);
+    if (failure === 'chrome.cancelled') return;
+    if (failure) setError(t(failure));
+    else if (destination === 'login') {
+      showSuccess(t('chrome.continue', { name: accounts[0].username }));
+    } else {
+      // Opening the website does not mean Roblox Player has started.
+      onClose();
+    }
+  };
+
   const handleLaunch = async (): Promise<void> => {
     if (!canLaunch || target === undefined) return;
+    if (browserOnly) {
+      if (browserTarget) await openBrowser(browserTarget);
+      return;
+    }
     setLaunching(true);
     setError(null);
 
@@ -462,7 +510,7 @@ export function LaunchModal({
     </>
   );
 
-  const activeIndex = TABS.findIndex((entry) => entry.dest === tab);
+  const activeIndex = tabs.findIndex((entry) => entry.dest === tab);
   const panelId = `${tabIdPrefix}-panel`;
   const activeTabId = `${tabIdPrefix}-${tab}`;
 
@@ -472,10 +520,10 @@ export function LaunchModal({
   };
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    const next = rovingTarget(TABS.length, activeIndex, event.key);
+    const next = rovingTarget(tabs.length, activeIndex, event.key);
     if (next === null) return;
     event.preventDefault();
-    selectTab(TABS[next].dest);
+    selectTab(tabs[next].dest);
     tabRefs.current[next]?.focus();
   };
 
@@ -489,7 +537,7 @@ export function LaunchModal({
             </h2>
             <p className="fm-hint">
               <strong>{who}</strong>
-              <span>{n === 1 ? t('launch.subOne') : t('launch.subShared')}</span>
+              <span>{browserOnly ? ' · Chrome' : n === 1 ? t('launch.subOne') : t('launch.subShared')}</span>
             </p>
           </div>
           <Button
@@ -511,7 +559,7 @@ export function LaunchModal({
           aria-label={t('launch.tabsAria')}
           onKeyDown={onTabKeyDown}
         >
-          {TABS.map(({ dest, label, caption, Icon }, index) => (
+          {tabs.map(({ dest, label, caption, Icon }, index) => (
             <button
               key={dest}
               id={`${tabIdPrefix}-${dest}`}
@@ -529,7 +577,7 @@ export function LaunchModal({
               <Icon size={15} aria-hidden="true" />
               <span className="acc-seg__copy">
                 <strong>{label}</strong>
-                <small>{caption}</small>
+                <small>{browserOnly && dest === 'home' ? 'Chrome' : caption}</small>
               </span>
             </button>
           ))}
@@ -553,10 +601,10 @@ export function LaunchModal({
                   <Home size={18} aria-hidden="true" />
                 </span>
                 <div className="launch-modal__empty-copy">
-                  <h3 className="rk-empty__title">{t('launch.homeTitle')}</h3>
-                  <p className="rk-empty__text">{t('launch.homeDesc')}</p>
+                  <h3 className="rk-empty__title">{t(browserOnly ? 'chrome.profile' : 'launch.homeTitle')}</h3>
+                  <p className="rk-empty__text">{t(browserOnly ? 'chrome.browserOnly' : 'launch.homeDesc')}</p>
                 </div>
-                <span className="rk-chip" data-tone="accent">{t('launch.chipFree')}</span>
+                {!browserOnly && <span className="rk-chip" data-tone="accent">{t('launch.chipFree')}</span>}
               </div>
             )}
 
@@ -564,7 +612,7 @@ export function LaunchModal({
               <>
                 <div className="launch-modal__intro">
                   <h3>{t('launch.placeTitle')}</h3>
-                  <p>{t('launch.placeDesc')}</p>
+                  <p>{t(browserOnly ? 'chrome.play' : 'launch.placeDesc')}</p>
                 </div>
 
                 <div className="fm-field">
@@ -581,7 +629,7 @@ export function LaunchModal({
                   <small className="launch-modal__hint">{t('launch.placeHint')}</small>
                 </div>
 
-                <div className="fm-field">
+                {!browserOnly && <div className="fm-field">
                   <label className="launch-modal__label" htmlFor={`${titleId}-job`}>
                     <span>Job ID</span>
                     <em>{t('launch.jobOptional')}</em>
@@ -601,7 +649,7 @@ export function LaunchModal({
                   <small className="launch-modal__hint" id={`${titleId}-job-help`}>
                     {t('launch.jobHelp')}
                   </small>
-                </div>
+                </div>}
 
                 {jobIdIssue && (
                   <p id={`${titleId}-job-error`} className="fm-error" role="alert">
@@ -831,6 +879,21 @@ export function LaunchModal({
         </AnimatePresence>
 
         {error && <p className="fm-error" role="alert">{error}</p>}
+        {browserIssue && <p className="fm-hint">{browserIssue}</p>}
+        {n === 1 && (
+          <div className="launch-modal__browser">
+            <Button size="sm" variant="ghost" disabled={launching} onClick={() => void openBrowser('login')}>
+              <LogIn size={15} aria-hidden="true" />
+              {t('accounts.menu.reLogin')}
+            </Button>
+            {!browserOnly && browserTarget && (
+              <Button size="sm" variant="secondary" disabled={launching} onClick={() => void openBrowser(browserTarget)}>
+                <Globe2 size={15} aria-hidden="true" />
+                {t(browserTarget === 'home' ? 'chrome.profile' : 'chrome.game')}
+              </Button>
+            )}
+          </div>
+        )}
 
         <footer className="launch-modal__footer">
           <div className="launch-modal__route" data-ready={canLaunch || undefined}>
@@ -840,7 +903,7 @@ export function LaunchModal({
               aria-hidden="true"
             />
             <span className="launch-modal__route-copy">
-              <small>{routeSummary.label}</small>
+              <small>{browserOnly ? 'Chrome' : routeSummary.label}</small>
               <strong>{routeSummary.value}</strong>
             </span>
           </div>
@@ -851,10 +914,14 @@ export function LaunchModal({
             <Button variant="primary" type="submit" disabled={!canLaunch}>
               {launching ? (
                 <span className="rk-spin" aria-hidden="true" />
+              ) : browserOnly ? (
+                <Globe2 size={16} aria-hidden="true" />
               ) : (
                 <Rocket size={16} aria-hidden="true" />
               )}
-              {launching ? t('launch.starting') : n <= 1 ? t('launch.goOne') : t('launch.goMany', { count: n })}
+              {launching ? t('launch.starting') : browserOnly
+                ? t(tab === 'home' ? 'chrome.profile' : 'chrome.game')
+                : n <= 1 ? t('launch.goOne') : t('launch.goMany', { count: n })}
             </Button>
           </div>
         </footer>

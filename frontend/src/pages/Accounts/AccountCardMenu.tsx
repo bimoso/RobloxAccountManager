@@ -2,9 +2,9 @@ import { useCallback, useMemo, useRef, useState, type MouseEventHandler } from '
 import { AnimatePresence } from 'framer-motion';
 import { ContextMenu, type ContextMenuAnchor } from '@/components/ContextMenu';
 import { ipc } from '@/lib/ipc';
+import { isBrowserAccount } from '@/lib/chrome';
 import { displayName, isLaunched } from '@/lib/filters';
 import { useTranslation } from '@/i18n/useTranslation';
-import { useToastStore } from '@/stores/toastStore';
 import type { Account, AccountsView } from '@/types/models';
 import { AccountCard, AccountRow } from './AccountCard';
 import { buildContextMenuItems, type ContextMenuHandlers } from './contextMenu';
@@ -26,8 +26,9 @@ export interface AccountCardMenuActions {
   onEdit?: (account: Account) => void;
   /** Start the quick-login flow (task 19.3). */
   onQuickLogin?: (account: Account) => void;
-  /** Re-login with saved credentials when the cookie has expired. */
+  /** Open the Roblox login page in this account's profile. */
   onReLogin?: (account: Account) => void;
+  onOpenBrowser?: (account: Account) => void;
   /** Open the batch friend-request modal (task 19.3). */
   onFriendRequest?: (account: Account) => void;
   /** Open the change-display-name modal (task 19.3). */
@@ -86,7 +87,7 @@ function copyToClipboard(text: string): void {
  *
  * The menu item set is produced by the pure {@link buildContextMenuItems} from
  * the account's launch state, so "Matar instancia" appears only while launched
- * (Requirement 12.1). Trivial actions (kill instance, open in browser, copy
+ * (Requirement 12.1). Trivial actions (kill instance, copy
  * user id / username / cookie) are wired directly to the IPC bridge / clipboard
  * here; the modal-backed actions are delegated to the {@link
  * AccountCardMenuActions} props.
@@ -103,6 +104,7 @@ export function AccountCardMenu({
   onRemove,
   onQuickLogin,
   onReLogin,
+  onOpenBrowser,
   onFriendRequest,
   onChangeDisplayName,
   onChangePassword,
@@ -110,8 +112,6 @@ export function AccountCardMenu({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<AccountMenuAnchor | null>(null);
   const { t } = useTranslation();
-  const showSuccess = useToastStore((state) => state.showSuccess);
-  const showError = useToastStore((state) => state.showError);
 
   const closeMenu = useCallback(() => setAnchor(null), []);
 
@@ -143,24 +143,9 @@ export function AccountCardMenu({
       launch: () => onLaunch?.(account),
       edit: () => onEdit?.(account),
       remove: () => onRemove(account),
-      openBrowser: () => {
-        void (async () => {
-          try {
-            const result = await ipc.openAccountBrowser(account.id);
-            if (result?.ok === false) {
-              showError(
-                result.error?.trim() || t('accounts.browsers.mixed', { ok: 0, total: 1 }),
-              );
-              return;
-            }
-            showSuccess(t('accounts.browsers.openedOne'));
-          } catch {
-            // Rejected IPC calls are already reported by the shared wrapper.
-          }
-        })();
-      },
-      quickLogin: () => onQuickLogin?.(account),
       reLogin: () => onReLogin?.(account),
+      openBrowser: () => onOpenBrowser?.(account),
+      quickLogin: () => onQuickLogin?.(account),
       friendRequest: () => onFriendRequest?.(account),
       changeDisplayName: () => onChangeDisplayName?.(account),
       changePassword: () => onChangePassword?.(account),
@@ -175,17 +160,15 @@ export function AccountCardMenu({
       onRemove,
       onQuickLogin,
       onReLogin,
+      onOpenBrowser,
       onFriendRequest,
       onChangeDisplayName,
       onChangePassword,
-      showSuccess,
-      showError,
-      t,
     ],
   );
 
   const items = useMemo(
-    () => buildContextMenuItems(isLaunched(account), handlers, t),
+    () => buildContextMenuItems(isLaunched(account), handlers, t, isBrowserAccount(account)),
     [account, handlers, t],
   );
 
@@ -202,6 +185,7 @@ export function AccountCardMenu({
         onContextMenu={handleContextMenu}
         onOpenMenu={handleOpenMenu}
         onLaunch={onLaunch ? () => onLaunch(account) : undefined}
+        onSignIn={onReLogin ? () => onReLogin(account) : undefined}
       />
       <AnimatePresence initial={false}>
         {anchor && (

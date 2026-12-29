@@ -577,6 +577,7 @@ pub async fn roblox_moderation_info(username: String) -> Result<Value, String> {
         .timeout(std::time::Duration::from_secs(8))
         .send()
         .await
+        .and_then(reqwest::Response::error_for_status)
         .map_err(|e| format!("username lookup failed: {e}"))?;
 
     let lookup_text = lookup
@@ -626,6 +627,7 @@ pub async fn roblox_moderation_info(username: String) -> Result<Value, String> {
     Ok(serde_json::json!({
         "found": true,
         "userId": uid,
+        "username": user.get("name").and_then(Value::as_str),
         "displayName": display_name,
         "terminated": terminated,
     }))

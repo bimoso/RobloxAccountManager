@@ -19,7 +19,6 @@ import {
   CirclePlay,
   Cookie,
   ArrowDownUp,
-  Globe2,
   GripVertical,
   Grid2X2,
   ListChecks,
@@ -56,6 +55,7 @@ import {
 import { getPersisted, PERSISTENCE_KEYS } from '@/lib/persistence';
 import { bulkBarVisible, selectAll, toggleSelection } from '@/lib/selection';
 import { identityStyle } from '@/lib/identity';
+import { isBrowserAccount } from '@/lib/chrome';
 import { useAccountStore } from '@/stores/accountStore';
 import { useInspectorStore } from '@/stores/inspectorStore';
 import { useShellStore } from '@/stores/shellStore';
@@ -82,8 +82,6 @@ export interface AccountsBulkActions {
   onNotesSelected?: (accounts: Account[]) => void;
   /** Copy the cookies of every selected account to the clipboard. */
   onCopyCookiesSelected?: (accounts: Account[]) => void;
-  /** Open a browser session for every selected account. */
-  onOpenBrowsersSelected?: (accounts: Account[]) => void;
 }
 
 export interface AccountsPageProps extends AccountCardMenuActions, AccountsBulkActions {
@@ -194,11 +192,9 @@ export function Accounts({
   onFriendRequestSelected,
   onNotesSelected,
   onCopyCookiesSelected,
-  onOpenBrowsersSelected,
   ...cardActions
 }: AccountsPageProps): JSX.Element {
   const accounts = useAccountStore((state) => state.accounts);
-  const load = useAccountStore((state) => state.load);
   const confirmBulkDelete = useAccountStore((state) => state.confirmBulkDelete);
   const applyReorderedIds = useAccountStore((state) => state.applyReorderedIds);
   // The inspector's focus lives in a store rather than here because the command
@@ -298,13 +294,6 @@ export function Accounts({
     });
     observer.observe(node);
     pageObserverRef.current = observer;
-  }, []);
-
-  useEffect(() => {
-    if (accounts.length === 0) {
-      void load();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const sourceAccounts = baseAccounts ?? accounts;
@@ -464,6 +453,7 @@ export function Accounts({
     () => sourceAccounts.filter((account) => selectedIds.has(keyFor(account))),
     [sourceAccounts, selectedIds, keyFor],
   );
+  const includesBrowserProfile = selectedAccounts.some(isBrowserAccount);
 
   const settleConfirm = useCallback((value: boolean): void => {
     setConfirmDialog((prev) => ({ ...prev, open: false }));
@@ -548,6 +538,7 @@ export function Accounts({
       if (
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
+          (event.key === 'Enter' && target?.closest?.('button')) ||
         target?.isContentEditable
       ) {
         return;
@@ -1094,16 +1085,14 @@ export function Accounts({
         </Button>
       )}
       {onKillSelected && iconAction(t('accounts.stop'), Square, () => runBulk(onKillSelected))}
-      {onFriendRequestSelected &&
+      {onFriendRequestSelected && !includesBrowserProfile &&
         iconAction(t('accounts.sendFriendRequest'), UserPlus, () =>
           runBulk(onFriendRequestSelected),
         )}
       {onNotesSelected &&
         iconAction(t('accounts.addNotes'), StickyNote, () => runBulk(onNotesSelected))}
-      {onCopyCookiesSelected &&
+      {onCopyCookiesSelected && !includesBrowserProfile &&
         iconAction(t('accounts.copyCookies'), Cookie, () => runBulk(onCopyCookiesSelected))}
-      {onOpenBrowsersSelected &&
-        iconAction(t('accounts.openBrowsers'), Globe2, () => runBulk(onOpenBrowsersSelected))}
 
       <span className="acc-dock__div" aria-hidden="true" />
 

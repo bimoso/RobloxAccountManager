@@ -10,9 +10,7 @@
 //   (`languageStore` via `useTranslation`); switching cross-fades the UI.
 // - Encryption key controls: an input + "Save key" action that invokes
 //   `enc_set_key` with the entered key, unchanged — Requirement 21.2.
-// - Account browser: a read-only install/update status for the standalone
-//   Wayfern build plus the action that downloads it. Wayfern is now the only
-//   provider, so there is no provider choice to present.
+// - Local Chrome browser.
 // - Multi-instance status: read-only enabled/disabled indicator from
 //   `multi_instance_status`, plus the Anti-AFK toggle that reflects the stored
 //   `antiAfk` setting and persists changes via `settings_save` — Requirement
@@ -51,7 +49,6 @@ import {
   KeyRound,
   Languages,
   Palette,
-  RadioTower,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -78,7 +75,7 @@ import { ThemesTab } from './ThemesTab';
 import { SoundsTab } from './SoundsTab';
 import { MixerTab } from './MixerTab';
 import { ClientsTab } from './ClientsTab';
-import type { WayfernProgress, WayfernStatus } from '@/types/models';
+import { ChromePanel } from './ChromePanel';
 import './Settings.css';
 
 /** Settings owns local configuration, including the former standalone Mixer. */
@@ -216,7 +213,6 @@ interface GeneralTabSnapshot {
   robloxVersion: string | null;
   multiInstance: boolean | null;
   antiAfk: boolean | null;
-  wayfernStatus: WayfernStatus | null;
 }
 
 const generalTabCache = createSessionCache<GeneralTabSnapshot>();
@@ -259,11 +255,6 @@ function GeneralTab(): JSX.Element {
   // ── Encrypted backup (.rambak) flow ──
   const [backupMode, setBackupMode] = useState<BackupMode | null>(null);
 
-  // ── Account browser (standalone Wayfern; the only provider) ──
-  const [wayfernStatus, setWayfernStatus] = useState<WayfernStatus | null>(cached?.wayfernStatus ?? null);
-  const [wayfernProgress, setWayfernProgress] = useState<WayfernProgress | null>(null);
-  const [installingWayfern, setInstallingWayfern] = useState(false);
-
   // Mirror the loaded/mutated values back into the session snapshot on every
   // change (loads, optimistic toggles, reverts) so the next mount hydrates
   // from exactly what was last on screen.
@@ -272,9 +263,8 @@ function GeneralTab(): JSX.Element {
       robloxVersion,
       multiInstance,
       antiAfk,
-      wayfernStatus,
     });
-  }, [robloxVersion, multiInstance, antiAfk, wayfernStatus]);
+  }, [robloxVersion, multiInstance, antiAfk]);
 
   // ── Delete all (Requirement 21.6) ──
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
@@ -304,50 +294,11 @@ function GeneralTab(): JSX.Element {
       } catch {
         /* leave "unknown" — toggle stays disabled */
       }
-      try {
-        const status = await ipc.getWayfernStatus();
-        if (!cancelled) setWayfernStatus(status);
-      } catch {
-        /* Offline is fine: installed status remains unknown until requested. */
-      }
     })();
     return () => {
       cancelled = true;
     };
   }, []);
-
-  // The backend streams the ~1 GB archive and emits byte progress. Subscribe
-  // once so installs triggered by this page or the account launcher update the
-  // same progress bar.
-  useEffect(() => {
-    if (!ipc.onWayfernProgress) return;
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void ipc.onWayfernProgress((progress) => {
-      if (!cancelled) setWayfernProgress(progress);
-    }).then((stop) => {
-      if (cancelled) stop();
-      else unlisten = stop;
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, []);
-
-  const installWayfern = useCallback(async () => {
-    if (installingWayfern) return;
-    setInstallingWayfern(true);
-    try {
-      const status = await ipc.installWayfern();
-      setWayfernStatus(status);
-      showSuccess(t('settings.wayfern.ready', { version: status.version ?? '' }).replace(/\s{2,}/g, ' '));
-    } catch {
-      // Central IPC error reporting already explains the failure.
-    } finally {
-      setInstallingWayfern(false);
-    }
-  }, [installingWayfern, showSuccess, t]);
 
   // Save a new encryption key: invoke `enc_set_key` with the entered key,
   // exactly as typed (Requirement 21.2). An empty key is allowed (it disables
@@ -413,18 +364,6 @@ function GeneralTab(): JSX.Element {
       : multiInstance
         ? t('common.enabled')
         : t('common.disabled');
-
-  const wayfernPercent = Math.round(wayfernProgress?.percent ?? 0);
-  // The extract stage reports no byte percentage, so the meter is pinned full
-  // while the archive unpacks rather than snapping back to zero.
-  const wayfernFill = wayfernProgress?.stage === 'extracting' ? 100 : wayfernPercent;
-  const wayfernLabel = installingWayfern
-    ? wayfernProgress?.stage === 'extracting'
-      ? t('settings.wayfern.extracting')
-      : t('settings.wayfern.downloading')
-    : wayfernStatus?.installed
-      ? t('settings.wayfern.installed', { version: wayfernStatus.version ?? '' }).replace(/\s{2,}/g, ' ')
-      : t('settings.wayfern.notInstalled');
 
   return (
     <div className="set-stack settings-general">
@@ -578,73 +517,7 @@ function GeneralTab(): JSX.Element {
         </div>
       </section>
 
-      {/* ── Account browser (Wayfern) ── */}
-      <section className="rk-panel set-panel settings-browser-card">
-        <div className="rk-panel__head">
-          <span className="set-icon" data-tone="accent" aria-hidden="true"><RadioTower size={15} /></span>
-          <div className="set-head__text">
-            <span className="rk-eyebrow">{t('settings.provider.eyebrow')}</span>
-            <h2 className="rk-panel__title">{t('settings.provider.title')}</h2>
-          </div>
-          <span className="rk-chip" data-tone={wayfernStatus?.installed ? 'ok' : 'neutral'}>
-            Wayfern
-          </span>
-        </div>
-        <p className="set-hint">{t('settings.provider.hint')}</p>
-        <div className="set-rows">
-          <div className="rk-row set-row">
-            <span className="rk-row__gutter">
-              <i
-                className="rk-row__tick"
-                data-tone={
-                  installingWayfern
-                    ? 'accent'
-                    : wayfernStatus?.updateAvailable
-                      ? 'warn'
-                      : wayfernStatus?.installed
-                        ? 'ok'
-                        : undefined
-                }
-              />
-            </span>
-            <span className="rk-row__main">
-              <span className="rk-row__title">{wayfernLabel}</span>
-              <span className="rk-row__meta">{t('settings.wayfern.buildNote')}</span>
-            </span>
-            <span className="set-row__control">
-              <Button
-                variant="primary"
-                onClick={() => void installWayfern()}
-                disabled={installingWayfern}
-              >
-                {installingWayfern
-                  ? <span className="rk-spin" aria-hidden="true" />
-                  : <Download size={15} strokeWidth={2} aria-hidden="true" />}
-                {installingWayfern
-                  ? `${wayfernPercent}%`
-                  : wayfernStatus?.updateAvailable
-                    ? t('settings.wayfern.update')
-                    : wayfernStatus?.installed
-                      ? t('settings.wayfern.recheck')
-                      : t('settings.wayfern.download')}
-              </Button>
-            </span>
-          </div>
-        </div>
-        {installingWayfern ? (
-          <div
-            className="set-meter"
-            role="progressbar"
-            aria-label={t('settings.wayfern.progressAria')}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={wayfernPercent}
-          >
-            {/* Spec motion #6: scaleX from a left origin, never an animated width. */}
-            <span className="set-meter__fill" style={{ transform: `scaleX(${wayfernFill / 100})` }} />
-          </div>
-        ) : null}
-      </section>
+      <ChromePanel />
 
       {/* ── Runtime / Anti-AFK (Requirement 21.5) ── */}
       <section className="rk-panel set-panel">

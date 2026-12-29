@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { Account } from '@/types/models';
+import { ipc } from '@/lib/ipc';
 import { usePlaceLibraryStore } from '@/stores/placeLibraryStore';
 import { LaunchModal } from './LaunchModal';
 
@@ -43,6 +44,68 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('Manual browser sessions', () => {
+  const browserAccount = { ...account, browserOnly: true, cookie: '' };
+
+  it('opens a public game in the correct profile without recording a native launch', async () => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(ipc, 'chromeOpenAccount').mockResolvedValue(undefined);
+    const { launch, onClose, onLaunched } = renderModal({
+      accounts: [browserAccount], seed: { placeId: '9182', name: 'Test' },
+    });
+    await user.click(await screen.findByRole('button', { name: 'Open game in Chrome' }));
+    expect(open.mock.calls).toEqual([['roblox-9100', '9182']]);
+    expect(launch).not.toHaveBeenCalled();
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(usePlaceLibraryStore.getState().entries).toEqual([]);
+  });
+
+  it('lets an expired account sign in and then open the same game from the browser', async () => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(ipc, 'chromeOpenAccount').mockResolvedValue(undefined);
+    const { launch, onClose } = renderModal({
+      accounts: [{ ...account, cookieExpired: true }], seed: { placeId: '9182', name: 'Test' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Sign in again' }));
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Open game in Chrome' }));
+    expect(open.mock.calls).toEqual([['roblox-9100', 'login', account.username], ['roblox-9100', '9182']]);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a browser failure actionable without falling back to an empty cookie', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(ipc, 'chromeOpenAccount').mockRejectedValueOnce('missing');
+    const { launch, onClose } = renderModal({ accounts: [browserAccount] });
+    await user.click(screen.getByRole('button', { name: 'Open profile in Chrome' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/missing/i);
+    expect(launch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not silently turn a private invitation into a public game launch', async () => {
+    const user = userEvent.setup();
+    const open = vi.spyOn(ipc, 'chromeOpenAccount').mockResolvedValue(undefined);
+    const { launch } = renderModal({ accounts: [browserAccount] });
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    await user.click(screen.getByRole('tab', { name: /Place/i }));
+    await user.type(await screen.findByLabelText(/Place ID or link/i),
+      'https://www.roblox.com/games/123?privateServerLinkCode=example');
+    expect(screen.queryByLabelText(/Job ID/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open game in Chrome' })).toBeDisabled();
+    expect(open).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('does not submit a mixed group to the native launcher with empty cookies', () => {
+    const { launch } = renderModal({ accounts: [account, { ...browserAccount, id: 'second' }] });
+    expect(screen.getByText(/one at a time/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open profile in Chrome' })).toBeDisabled();
+    expect(launch).not.toHaveBeenCalled();
+  });
 });
 
 describe('LaunchModal exact Place flow', () => {

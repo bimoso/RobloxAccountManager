@@ -34,7 +34,7 @@ export interface EditFormValues {
   gameTarget: string;
   /** Free-form notes attached to the account (Account.notes). */
   notes: string;
-  /** The login identifier used for re-login, may be a username or email (Account.loginUsername). */
+  /** The stored login identifier, may be a username or email (Account.loginUsername). */
   loginUsername: string;
   /** The saved login password, encrypted at rest by the backend (Account.password). */
   password: string;
@@ -72,13 +72,10 @@ export function editFormInitialValues(account: Account): EditFormValues {
     // the index signature and coerce to the form's string shape.
     gameTarget: toFieldString(account.gameTarget),
     notes: toFieldString(account.notes),
-    // Login credentials for re-login: preloaded so an untouched field diffs as
-    // "unchanged" and the stored value is preserved on save. Accounts added by
-    // cookie paste or browser login carry no explicit `loginUsername`, so fall
-    // back to the Roblox `username` — the identifier `reLoginIdentifier` already
-    // re-logins with — instead of showing a blank field the user must retype.
+    // Keep the existing login label when editing a legacy account.
     loginUsername: toFieldString(account.loginUsername) || toFieldString(account.username),
-    password: toFieldString(account.password),
+    // A blank field means leave the stored password unchanged.
+    password: '',
   };
 }
 

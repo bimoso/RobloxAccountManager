@@ -793,10 +793,11 @@ pub fn encrypt_account(
     }
     // The saved login password is a credential too, so it is encrypted with the
     // same context and idempotence guard as the cookie.
-    if !o.password.is_empty() && !is_encrypted(&o.password) {
+    if !o.password.is_empty() && (o.password_is_plaintext || !is_encrypted(&o.password)) {
         o.password = encrypt_field(&o.password, passphrase_mode, safe_storage_ready, device_key)
             .map_err(|e| format!("account '{}' ({}) password: {}", o.id, o.nickname, e))?;
     }
+    o.password_is_plaintext = false;
     // Mirror `o._enc = true;` so the persisted JSON keeps the legacy JS runtime marker.
     o.extra
         .insert("_enc".to_string(), serde_json::Value::Bool(true));
@@ -848,7 +849,10 @@ pub fn decrypt_account(
     // stored credential.
     if !o.password.is_empty() {
         match decrypt_field(&o.password, passphrase_mode, safe_storage_ready, device_key) {
-            Ok(Some(plain)) => o.password = plain,
+            Ok(Some(plain)) => {
+                o.password = plain;
+                o.password_is_plaintext = true;
+            }
             Ok(None) => {
                 return Err(format!(
                     "account '{}' ({}): stored password could not be decrypted \
@@ -1008,13 +1012,13 @@ mod kdf_tests {
 // (`clear_session_pass`) at the start so it is self-contained regardless of
 // order.
 #[cfg(test)]
-mod session_tests {
+pub(crate) mod session_tests {
     use super::*;
 
     /// Serializes the session-state tests, since they mutate the global session.
     static SESSION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn guard() -> std::sync::MutexGuard<'static, ()> {
         let g = SESSION_TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -1188,6 +1192,7 @@ mod session_tests {
             nickname: "Main".to_string(),
             cookie: cookie.to_string(),
             password: String::new(),
+            password_is_plaintext: false,
             login_username: None,
             created_at: "2024-01-01T00:00:00.000Z".to_string(),
             last_used: None,

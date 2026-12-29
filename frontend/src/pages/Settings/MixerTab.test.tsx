@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   saveSettings: vi.fn(),
   getRobloxVersion: vi.fn(),
   multiInstanceStatus: vi.fn(),
-  getWayfernStatus: vi.fn(),
   readFFlags: vi.fn(),
   writeFFlags: vi.fn(),
   readFpsCap: vi.fn(),
@@ -23,7 +22,6 @@ vi.mock('@/lib/ipc', () => ({
     saveSettings: mocks.saveSettings,
     getRobloxVersion: mocks.getRobloxVersion,
     multiInstanceStatus: mocks.multiInstanceStatus,
-    getWayfernStatus: mocks.getWayfernStatus,
     readFFlags: mocks.readFFlags,
     writeFFlags: mocks.writeFFlags,
     readFpsCap: mocks.readFpsCap,
@@ -31,7 +29,6 @@ vi.mock('@/lib/ipc', () => ({
     setRobloxVolume: mocks.setRobloxVolume,
     killOneRoblox: mocks.killOneRoblox,
     launchRoblox: mocks.launchRoblox,
-    onWayfernProgress: vi.fn().mockResolvedValue(() => undefined),
     // Consumed by the SessionAutomationCard mounted in the General tab.
     getWindowCount: vi.fn().mockResolvedValue(0),
     arrangeWindows: vi.fn().mockResolvedValue({ found: 0, placed: 0 }),
@@ -43,13 +40,11 @@ import { Settings } from './index';
 function arrangeMixerSettings(): void {
   mocks.loadSettings.mockResolvedValue({
     antiAfk: false,
-    browserProvider: 'donut',
     donutApiTokenEnc: null,
     masterVolume: 37,
   });
   mocks.getRobloxVersion.mockResolvedValue('1.0.0');
   mocks.multiInstanceStatus.mockResolvedValue(true);
-  mocks.getWayfernStatus.mockResolvedValue({ installed: false });
   mocks.readFFlags.mockResolvedValue({ DFIntDebugFRMQualityLevelOverride: '12' });
   mocks.readFpsCap.mockResolvedValue(144);
   mocks.writeFFlags.mockResolvedValue(true);

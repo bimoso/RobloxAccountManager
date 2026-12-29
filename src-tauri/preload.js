@@ -80,6 +80,7 @@
     // ── Account_Store ──
     loadAccounts: () => invoke('accounts_load'),
     addAccount: (a) => invoke('accounts_add', { account: a }),
+    importCredentials: (entries) => invoke('accounts_import_credentials', { entries }),
     removeAccount: (id) => invoke('accounts_remove', { id }),
     updateAccount: (id, data) => invoke('accounts_update', { id, data }),
     reorderAccounts: (ids) => invoke('accounts_reorder', { ids }),
@@ -89,12 +90,6 @@
     // ── Packages ──
     loadPackages: () => invoke('packages_load'),
     savePackages: (packages) => invoke('packages_save', { packages }),
-
-    // ── Login (CDP cookie-capture flow) ──
-    openLogin: () => invoke('roblox_open_login'),
-    loginCredentials: (username, password) =>
-        invoke('roblox_login_credentials', { username, password }),
-    cancelLogin: () => invoke('login_cancel'),
 
     // ── Roblox launch / process control ──
     validateCookie: (cookie) => invoke('roblox_validate_cookie', { cookie }),
@@ -186,7 +181,6 @@
     writeFpsCap: (cap) => invoke('fps_write', { cap }),
 
     // ── Push events ──
-    onChromeProgress: (cb) => on('chrome://download-progress', (e) => cb(e.payload)),
     onRobloxClosed: (cb) => on('roblox://closed', (e) => cb(e.payload)),
     onRobloxCount: (cb) => on('roblox://count', (e) => cb(e.payload)),
     onLogEntry: (cb) => on('log://entry', (e) => cb(e.payload)),
@@ -228,14 +222,10 @@
     // Quick Login: authorize a cross-device login code from this account.
     quickLogin: (cookie, code) => invoke('roblox_quick_login', { cookie, code }),
 
-    // ── Account_Browser_Launcher ──
-    openAccountBrowser: (id) => invoke('browser_open', { accountId: id }),
-    openAccountBrowsers: (ids) => invoke('browser_open_batch', { accountIds: ids }),
+    chromeOpen: () => invoke('chrome_open'),
+    chromeOpenAccount: (accountId, destination, username) =>
+      invoke('chrome_open_account', { accountId, destination, username: username ?? null }),
     copyAccountCookie: (id) => invoke('browser_copy_cookie', { accountId: id }),
     copyAccountCookiesBulk: (ids) => invoke('browser_copy_cookies_bulk', { accountIds: ids }),
-    getWayfernStatus: () => invoke('browser_wayfern_status'),
-    installWayfern: () => invoke('browser_wayfern_install'),
-    onWayfernProgress: (cb) => on('wayfern://download-progress', (e) => cb(e.payload)),
-    onBrowserSessionState: (cb) => on('browser://session-state', (e) => cb(e.payload)),
   };
 })();

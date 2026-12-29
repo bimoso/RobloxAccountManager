@@ -29,16 +29,15 @@ export interface Account {
   nickname: string;
   /** Encrypted at rest; never shown in plain text in the UI. */
   cookie: string;
-  /**
-   * The account's login password, saved so the app can re-sign-in when the
-   * cookie expires. Encrypted at rest by the backend (same format as `cookie`);
-   * empty/absent when the user never attached credentials.
-   */
+  /** Manual Roblox sign-in in a local browser profile, with no RAM cookie. */
+  browserOnly?: boolean;
+  /** Write-only when adding or editing. The account IPC never returns this value. */
   password?: string;
+  /** Returned by the native account store instead of the secret. */
+  hasSavedPassword?: boolean;
   /**
    * The login identifier (username or email) used to sign in, which may differ
-   * from the cookie-resolved `username`. Used verbatim for re-login; falls back
-   * to `username` when absent.
+   * from the cookie-resolved `username`.
    */
   loginUsername?: string;
   createdAt: string;
@@ -61,6 +60,12 @@ export interface Account {
 
   /** Catch-all for any unrecognized/legacy field preserved on round-trip. */
   [key: string]: unknown;
+}
+
+/** User-entered credentials passed only to the local vault import. */
+export interface AccountCredential {
+  username: string;
+  password: string;
 }
 
 /**
@@ -106,8 +111,6 @@ export interface Settings {
   multiRobloxGroupId: string | null;
   masterVolume: number | null;
   encSetupDone: boolean | null;
-  /** Browser backend used by the account "Open in browser" action. */
-  browserProvider?: 'donut' | 'wayfern';
   /** How account sessions reach the selected Roblox client. */
   robloxLaunchMode?: 'direct' | 'protocol';
   /** Installation id selected in the Clients control deck. */
@@ -139,21 +142,6 @@ export interface Settings {
   clearTracesOnClose?: boolean;
   /** Catch-all preserving any unrecognized/legacy field on round-trip. */
   [key: string]: unknown;
-}
-
-export interface WayfernStatus {
-  installed: boolean;
-  version: string | null;
-  latestVersion: string | null;
-  updateAvailable: boolean;
-}
-
-export interface WayfernProgress {
-  stage: 'downloading' | 'extracting' | 'ready';
-  version: string;
-  downloadedBytes: number;
-  totalBytes: number | null;
-  percent: number | null;
 }
 
 export type RobloxLauncherKind =

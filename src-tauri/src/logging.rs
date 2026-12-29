@@ -944,6 +944,7 @@ mod tests {
             nickname: String::new(),
             cookie: String::new(),
             password: String::new(),
+            password_is_plaintext: false,
             login_username: None,
             created_at: String::new(),
             last_used: None,

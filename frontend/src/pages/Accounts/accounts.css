@@ -353,6 +353,25 @@
   text-overflow: ellipsis;
 }
 
+.acc-status--login {
+  --pill-text: var(--ac-text);
+  --pill-fill: var(--ac2);
+  --pill-line: var(--ac3);
+  border: 0;
+  cursor: pointer;
+  font-family: var(--font);
+}
+
+.acc-status--login:hover {
+  background: var(--card-hi);
+  box-shadow: inset 0 0 0 1px var(--ac);
+}
+
+.acc-status--login:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
+
 .acc-status__dot {
   width: 7px;
   height: 7px;

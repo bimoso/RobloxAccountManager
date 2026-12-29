@@ -22,8 +22,8 @@
 // message, or ignore it for a background tick).
 
 import { reportIpcError } from '../stores/toastStore';
-import type { ChromeDownloadProgress, TauriApi } from '../types/window';
-import type { Account, GenHistoryEntry, Package, Settings, WayfernProgress, RobloxDeploymentProgress } from '../types/models';
+import type { TauriApi } from '../types/window';
+import type { Account, AccountCredential, GenHistoryEntry, Package, Settings, RobloxDeploymentProgress } from '../types/models';
 
 /**
  * Generic delegating call to a `window.api` member.
@@ -79,6 +79,7 @@ export const ipc = {
   // ── Account_Store ──
   loadAccounts: () => call('loadAccounts', [], true),
   addAccount: (a: Account) => call('addAccount', [a], true),
+  importCredentials: (entries: AccountCredential[]) => call('importCredentials', [entries], false),
   removeAccount: (id: string) => call('removeAccount', [id], true),
   updateAccount: (id: string, data: Partial<Account>) =>
     call('updateAccount', [id, data], true),
@@ -91,12 +92,6 @@ export const ipc = {
   // ── Packages ──
   loadPackages: () => call('loadPackages', [], true),
   savePackages: (packages: Package[]) => call('savePackages', [packages], true),
-
-  // ── Login (CDP cookie-capture flow) ──
-  openLogin: () => call('openLogin', [], true),
-  loginCredentials: (username: string, password: string) =>
-    call('loginCredentials', [username, password], true),
-  cancelLogin: () => call('cancelLogin', [], true),
 
   // ── Roblox launch / process control ──
   validateCookie: (cookie: string) => call('validateCookie', [cookie], true),
@@ -180,8 +175,6 @@ export const ipc = {
   writeFpsCap: (cap: number) => call('writeFpsCap', [cap], true),
 
   // ── Push events (subscriptions: registered in the background) ──
-  onChromeProgress: (cb: (payload: ChromeDownloadProgress) => void) =>
-    call('onChromeProgress', [cb], false),
   onRobloxClosed: (cb: (accountId: string) => void) =>
     call('onRobloxClosed', [cb], false),
   onRobloxCount: (cb: (count: number) => void) =>
@@ -217,18 +210,10 @@ export const ipc = {
   quickLogin: (cookie: string, code: string) =>
     call('quickLogin', [cookie, code], true),
 
-  // ── Account_Browser_Launcher ──
-  openAccountBrowser: (id: string) => call('openAccountBrowser', [id], true),
-  openAccountBrowsers: (ids: string[]) =>
-    call('openAccountBrowsers', [ids], true),
+  chromeOpen: () => call('chromeOpen', [], false),
+  chromeOpenAccount: (accountId: string, destination: string, username?: string) =>
+    call('chromeOpenAccount', [accountId, destination, username], false),
   copyAccountCookie: (id: string) => call('copyAccountCookie', [id], true),
   copyAccountCookiesBulk: (ids: string[]) =>
     call('copyAccountCookiesBulk', [ids], true),
-  getWayfernStatus: () => call('getWayfernStatus', [], false),
-  installWayfern: () => call('installWayfern', [], true),
-  onWayfernProgress: (cb: (payload: WayfernProgress) => void) =>
-    call('onWayfernProgress', [cb], false),
-  // Event subscription: registered during setup, not a user action.
-  onBrowserSessionState: (cb: (payload: unknown) => void) =>
-    call('onBrowserSessionState', [cb], false),
 } as const;

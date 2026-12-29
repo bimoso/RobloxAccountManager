@@ -152,7 +152,6 @@ const seedSettings = (): Settings => ({
   multiRobloxGroupId: null,
   masterVolume: 65,
   encSetupDone: true,
-  browserProvider: 'wayfern',
   robloxLaunchMode: 'direct',
   robloxLaunchPresetId: 'install-live',
   autoRelaunch: false,
@@ -225,6 +224,8 @@ const noopUnlisten: UnlistenFn = () => undefined;
  * like the real backend's JSON.
  */
 function buildMockApi(): TauriApi {
+  const profileIds = new Map<string, string>();
+  const preparedProfiles = new Set<string>();
   const api: TauriApi = {
     // ── Window controls (no window to drive in a browser tab) ──
     minimize: async () => undefined,
@@ -240,6 +241,19 @@ function buildMockApi(): TauriApi {
       const created = { ...account, id: account.id || `acc-${state.accounts.length + 1}` };
       state.accounts = [...state.accounts, created];
       return created;
+    },
+    importCredentials: async (entries) => {
+      const names = new Set(state.accounts.map(a => a.username.toLowerCase()));
+      const added: Account[] = [];
+      for (const { username } of entries) {
+        if (names.has(username.toLowerCase())) continue;
+        names.add(username.toLowerCase());
+        added.push({ id: crypto.randomUUID(), username, userId: '', nickname: '', cookie: '',
+          browserOnly: true, hasSavedPassword: true, createdAt: new Date().toISOString(),
+          lastUsed: null, donutProfileId: null, donutProfilePendingDelete: false });
+      }
+      state.accounts = [...state.accounts, ...added];
+      return added;
     },
     removeAccount: async (id) => {
       state.accounts = state.accounts.filter((account) => account.id !== id);
@@ -273,13 +287,19 @@ function buildMockApi(): TauriApi {
     },
 
     // ── Login ──
-    openLogin: async () => undefined,
-    loginCredentials: async (username) => ({ success: true, cookie: '_|dev-mock-cookie', username, userId: '1284410099' }),
-    cancelLogin: async () => undefined,
 
     // ── Roblox launch / process control ──
     validateCookie: async () => ({ success: true, username: 'NovaPrime', userId: '1284410021' }),
-    moderationInfo: async (username) => ({ found: true, userId: '1284410021', displayName: username, terminated: false }),
+    moderationInfo: async (username) => {
+      const name = username.toLowerCase();
+      const known = state.accounts.find((item) => item.username.toLowerCase() === name);
+      const userId = known?.userId || profileIds.get(name) || String(8000000000 + profileIds.size);
+      profileIds.set(name, userId);
+      return {
+        found: true, username: known?.username ?? username, displayName: username,
+        userId, terminated: false,
+      };
+    },
     bloxgenGenerate: async () => ({ status: 200, body: { username: 'DevMockGen01', password: 'dev-mock-pass', cookie: '_|dev-mock' } }),
     bloxgenStock: async () => ({ status: 200, body: { stock: { free: 12, premium: 3 } } }),
     refreshCookie: async (cookie) => cookie,
@@ -384,7 +404,6 @@ function buildMockApi(): TauriApi {
     },
 
     // ── Push events (nothing pushes in the browser) ──
-    onChromeProgress: async () => noopUnlisten,
     onRobloxClosed: async () => noopUnlisten,
     onRobloxCount: async () => noopUnlisten,
     onLogEntry: async () => noopUnlisten,
@@ -454,19 +473,13 @@ function buildMockApi(): TauriApi {
     quickLogin: async () => ({ success: true }),
 
     // ── Account_Browser_Launcher ──
-    openAccountBrowser: async () => ({ ok: true, focused: true }),
-    openAccountBrowsers: async (ids) => ({
-      ok: true,
-      opened: ids.length,
-      total: ids.length,
-      results: ids.map((accountId) => ({ accountId, ok: true })),
-    }),
+    chromeOpen: async () => undefined,
+    chromeOpenAccount: async (profile, destination, username) => {
+      if (destination === 'setup') preparedProfiles.add(profile);
+      if (destination === 'login' && username && !preparedProfiles.has(profile)) throw 'setup-required';
+    },
     copyAccountCookie: async () => ({ success: true }),
-    getWayfernStatus: async () => ({ installed: true, version: '1.4.0' }) as unknown as Awaited<ReturnType<TauriApi['getWayfernStatus']>>,
     copyAccountCookiesBulk: async (ids) => ({ total: ids.length, copied: ids.length, failedIds: [] }),
-    installWayfern: async () => ({ installed: true, version: '1.4.0' }) as unknown as Awaited<ReturnType<TauriApi['installWayfern']>>,
-    onWayfernProgress: async () => noopUnlisten,
-    onBrowserSessionState: async () => noopUnlisten,
   };
 
   return api;

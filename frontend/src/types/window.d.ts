@@ -11,11 +11,10 @@
 
 import type {
   Account,
+  AccountCredential,
   Package,
   Settings,
   GenHistoryEntry,
-  WayfernProgress,
-  WayfernStatus,
   RobloxInstallation,
   RobloxProtocolState,
   RobloxRelease,
@@ -27,26 +26,6 @@ import type {
 
 /** Handle returned by an event subscription; call it to unsubscribe (Tauri's `UnlistenFn`). */
 export type UnlistenFn = () => void;
-
-/** Payload of `chrome://download-progress`: browser-download progress reporting. */
-export type ChromeDownloadProgress = unknown;
-
-export interface BrowserOpenResult {
-  ok: boolean;
-  error?: string;
-  focused?: boolean;
-}
-
-export interface BrowserOpenBatchItemResult extends BrowserOpenResult {
-  accountId: string;
-}
-
-export interface BrowserOpenBatchResult {
-  ok: boolean;
-  opened: number;
-  total: number;
-  results: BrowserOpenBatchItemResult[];
-}
 
 /** Response of `browser_copy_cookies_bulk` (bulk Copy Cookie with one write). */
 export interface CopyCookiesBulkResult {
@@ -114,6 +93,7 @@ export interface TauriApi {
   // ── Account_Store ──
   loadAccounts: () => Promise<Account[]>;
   addAccount: (a: Account) => Promise<Account>;
+  importCredentials: (entries: AccountCredential[]) => Promise<Account[]>;
   removeAccount: (id: string) => Promise<void>;
   updateAccount: (id: string, data: Partial<Account>) => Promise<Account>;
   reorderAccounts: (ids: string[]) => Promise<void>;
@@ -129,17 +109,6 @@ export interface TauriApi {
   // ── Packages ──
   loadPackages: () => Promise<Package[]>;
   savePackages: (packages: Package[]) => Promise<boolean>;
-
-  // ── Login (CDP cookie-capture flow) ──
-  openLogin: () => Promise<void>;
-  /**
-   * Open the login window pre-filled with `username` / `password` (typed with a
-   * humanized cadence) and resolve once the session cookie is captured and
-   * verified. Resolves to the same `{ success, cookie, username, userId }` /
-   * `{ success, error }` shape as {@link openLogin}; callers narrow it locally.
-   */
-  loginCredentials: (username: string, password: string) => Promise<unknown>;
-  cancelLogin: () => Promise<void>;
 
   // ── Roblox launch / process control ──
   validateCookie: (cookie: string) => Promise<unknown>;
@@ -222,7 +191,6 @@ export interface TauriApi {
   writeFpsCap: (cap: number) => Promise<boolean>;
 
   // ── Push events ──
-  onChromeProgress: (cb: (payload: ChromeDownloadProgress) => void) => Promise<UnlistenFn>;
   onRobloxClosed: (cb: (accountId: string) => void) => Promise<UnlistenFn>;
   onRobloxCount: (cb: (count: number) => void) => Promise<UnlistenFn>;
   onLogEntry: (cb: (payload: unknown) => void) => Promise<UnlistenFn>;
@@ -243,15 +211,10 @@ export interface TauriApi {
   changeDisplayName: (cookie: string, userId: string | number, newDisplayName: string) => Promise<unknown>;
   quickLogin: (cookie: string, code: string) => Promise<unknown>;
 
-  // ── Account_Browser_Launcher ──
-  openAccountBrowser: (id: string) => Promise<BrowserOpenResult>;
-  openAccountBrowsers: (ids: string[]) => Promise<BrowserOpenBatchResult>;
+  chromeOpen: () => Promise<void>;
+  chromeOpenAccount: (accountId: string, destination: string, username?: string) => Promise<void>;
   copyAccountCookie: (id: string) => Promise<unknown>;
-  getWayfernStatus: () => Promise<WayfernStatus>;
   copyAccountCookiesBulk: (ids: string[]) => Promise<CopyCookiesBulkResult>;
-  installWayfern: () => Promise<WayfernStatus>;
-  onWayfernProgress: (cb: (payload: WayfernProgress) => void) => Promise<UnlistenFn>;
-  onBrowserSessionState: (cb: (payload: unknown) => void) => Promise<UnlistenFn>;
 }
 
 declare global {

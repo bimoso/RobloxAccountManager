@@ -41,45 +41,7 @@ export interface GeneratorPipelineSuccess {
   validation: CookieValidation & { ok: true; username: string };
   /** `true` when the account was accepted despite being under moderation. */
   moderated: boolean;
-  /**
-   * `true` when the generated cookie was rejected and the account was instead
-   * added by signing in with BloxGen's `user:pass` (the credential fallback).
-   */
-  usedCredentials?: boolean;
   historyEntry: SafeGenHistoryEntry;
-}
-
-/**
- * Normalized result of a humanized credential login (the backend
- * `roblox_login_credentials` command).
- */
-export interface CredentialLoginOutcome {
-  success: boolean;
-  cookie?: string;
-  username?: string;
-  userId?: string;
-  error?: string;
-}
-
-/** Narrow the untyped `ipc.loginCredentials` response into a {@link CredentialLoginOutcome}. */
-export function normalizeCredentialLoginOutcome(raw: unknown): CredentialLoginOutcome {
-  if (!raw || typeof raw !== 'object') return { success: false };
-  const record = raw as Record<string, unknown>;
-  const username = typeof record.username === 'string' ? record.username : undefined;
-  const userId =
-    typeof record.userId === 'string'
-      ? record.userId
-      : typeof record.userId === 'number'
-        ? String(record.userId)
-        : undefined;
-  const cookie = typeof record.cookie === 'string' ? record.cookie : undefined;
-  return {
-    success: record.success === true && !!cookie && username !== undefined,
-    cookie,
-    username,
-    userId,
-    error: typeof record.error === 'string' ? record.error : undefined,
-  };
 }
 
 export interface GeneratorPipelineFailure {
@@ -118,21 +80,6 @@ export interface GeneratorPipelineDeps {
    * username of its own.
    */
   acceptModerated?: boolean;
-  /**
-   * When `true`, if the generated cookie is REJECTED by validation, fall back to
-   * signing in with BloxGen's `username` / `password` (via
-   * {@link GeneratorPipelineDeps.loginWithCredentials}) to obtain a fresh, valid
-   * cookie instead of failing.
-   */
-  retryWithCredentials?: boolean;
-  /**
-   * Performs the humanized credential login (wired to `roblox_login_credentials`)
-   * used by the {@link GeneratorPipelineDeps.retryWithCredentials} fallback.
-   */
-  loginWithCredentials?: (
-    username: string,
-    password: string,
-  ) => Promise<CredentialLoginOutcome>;
 }
 
 /** Treat malformed validation responses as invalid instead of guessing. */
@@ -166,9 +113,6 @@ export function buildGeneratedAccountPayload(
     userId: validation.userId ?? '',
     nickname: '',
     cookie: generated.cookie,
-    // BloxGen credentials belong to the generated login, even when Roblox
-    // normalizes the display username during cookie validation. Keeping the
-    // explicit login identifier makes the existing re-login flow deterministic.
     loginUsername: generated.username,
     password: generated.password,
     createdAt: '',
@@ -450,57 +394,6 @@ export async function runGeneratorPipeline(
         : null;
 
   if (!effective) {
-    // Credential fallback: the generated cookie was rejected, but BloxGen also
-    // returned a username + password. If enabled, sign in with those to obtain a
-    // fresh, valid cookie (and store the credentials for future re-login).
-    if (
-      deps.retryWithCredentials &&
-      deps.loginWithCredentials &&
-      generated.username.length > 0 &&
-      generated.password.length > 0
-    ) {
-      const login = await deps
-        .loginWithCredentials(generated.username, generated.password)
-        .catch(() => null);
-      if (login && login.success && login.cookie && login.username) {
-        const credValid: CookieValidation & { ok: true; username: string } = {
-          ok: true,
-          username: login.username,
-          userId: login.userId,
-        };
-        const credGenerated: BloxGenGeneratedAccount = { ...generated, cookie: login.cookie };
-        deps.onPhase?.('adding');
-        try {
-          await deps.add(buildGeneratedAccountPayload(credValid, credGenerated, false));
-        } catch {
-          const message = 'Se inició sesión con user/contraseña, pero no se pudo guardar. Reintenta.';
-          return {
-            ok: false,
-            failedAt: 'add',
-            message,
-            generated,
-            historyEntry: safeFailureEntry('add', message, createdAt, generated),
-          };
-        }
-        return {
-          ok: true,
-          generated: credGenerated,
-          validation: credValid,
-          moderated: false,
-          usedCredentials: true,
-          historyEntry: {
-            username: login.username,
-            password: generated.password,
-            createdAt,
-            result: 'added',
-            step: 'add',
-            message: 'Cookie rechazada; se inició sesión con user/contraseña y se añadió.',
-            userId: login.userId,
-          },
-        };
-      }
-    }
-
     const message = 'Roblox rechazó la cookie generada; no se añadió ninguna cuenta.';
     return {
       ok: false,

@@ -28,8 +28,8 @@ import {
   Hash,
   KeyRound,
   LockKeyhole,
+  LogIn,
   PencilLine,
-  RefreshCw,
   Trash2,
   UserPen,
   UserPlus,
@@ -45,11 +45,11 @@ import {
 export type ContextMenuActionId =
   | 'kill'
   | 'launch'
+  | 'reLogin'
   | 'edit'
   | 'remove'
   | 'openBrowser'
   | 'quickLogin'
-  | 'reLogin'
   | 'friendRequest'
   | 'changeDisplayName'
   | 'changePassword'
@@ -89,10 +89,10 @@ export interface ContextMenuItemDescriptor {
  * only when the account is launched.
  */
 const FIXED_ITEMS: readonly ContextMenuItemDescriptor[] = [
+  { id: 'reLogin', labelKey: 'accounts.menu.reLogin', icon: LogIn, section: 'session' },
   { id: 'edit', labelKey: 'accounts.menu.edit', icon: PencilLine, section: 'account' },
-  { id: 'openBrowser', labelKey: 'accounts.menu.openBrowser', icon: Globe2, section: 'account' },
+  { id: 'openBrowser', labelKey: 'chrome.profile', icon: Globe2, section: 'account' },
   { id: 'quickLogin', labelKey: 'accounts.menu.quickLogin', icon: KeyRound, section: 'account' },
-  { id: 'reLogin', labelKey: 'accounts.menu.reLogin', icon: RefreshCw, section: 'account' },
   { id: 'friendRequest', labelKey: 'accounts.menu.friendRequest', icon: UserPlus, section: 'identity' },
   { id: 'changeDisplayName', labelKey: 'accounts.menu.changeDisplayName', icon: UserPen, section: 'identity' },
   { id: 'changePassword', labelKey: 'accounts.menu.changePassword', icon: LockKeyhole, section: 'identity' },
@@ -185,8 +185,13 @@ export function buildContextMenuItems(
   launched: boolean,
   handlers: ContextMenuHandlers,
   t: Translator,
+  browserOnly = false,
 ): ContextMenuItem[] {
-  return contextMenuItems(launched).map((descriptor) => ({
+  const items = contextMenuItems(launched);
+  const visible = browserOnly
+    ? items.filter(({ id, section }) => section !== 'identity' && id !== 'quickLogin' && id !== 'copyCookie')
+    : items;
+  return visible.map((descriptor) => ({
     label: t(descriptor.labelKey),
     danger: descriptor.danger,
     icon: descriptor.icon,

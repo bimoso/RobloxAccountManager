@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
+import { StrictMode } from 'react';
 
 /**
  * Behavioural tests for the wired application shell (task 29.6).
@@ -122,11 +123,21 @@ describe('App shell wiring (task 29.6)', () => {
     render(<App />);
     await waitFor(() => {
       expect(encStatus).toHaveBeenCalled();
-      expect(loadAccounts).toHaveBeenCalled();
+      expect(loadAccounts).toHaveBeenCalledTimes(1);
     });
     const statusOrder = encStatus.mock.invocationCallOrder[0];
     const loadOrder = loadAccounts.mock.invocationCallOrder[0];
     expect(statusOrder).toBeLessThan(loadOrder);
+  });
+
+  it('loads the roster once through the gate even under StrictMode', async () => {
+    loadAccounts.mockResolvedValue([]);
+    const load = vi.spyOn(useAccountStore.getState(), 'load');
+    render(<StrictMode><App /></StrictMode>);
+    await waitFor(() => expect(useAccountStore.getState().loading).toBe(false));
+    await waitFor(() => expect(loadAccounts).toHaveBeenCalledTimes(1));
+    expect(load).toHaveBeenCalledTimes(1);
+    load.mockRestore();
   });
 
   it('grants access and renders the default page when the gate is unlocked (Req 7.4)', async () => {

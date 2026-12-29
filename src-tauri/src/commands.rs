@@ -450,6 +450,7 @@ fn enc_set_key_blocking(app: AppHandle, pass: Option<String>) -> Result<EncSetKe
 /// Fallible core of [`enc_set_key`]; every `Err(msg)` becomes `{ ok:false, error:msg }`.
 fn enc_set_key_inner(app: &AppHandle, pass: Option<String>) -> Result<(), String> {
     let dir = accounts::store_dir(app)?;
+    let _transaction = accounts::lock_store(&dir)?;
     let np = pass.unwrap_or_default().trim().to_string();
 
     // (1) Decrypt with the CURRENT key while we still can, and abort if any

@@ -35,10 +35,11 @@ vi.mock('../lib/ipc', () => ({
 
 // Imported after vi.mock so the store binds to the mocked ipc.
 import { useEncryptionGateStore } from './encryptionGateStore';
+import { useAccountStore } from './accountStore';
 
 describe('Encryption_Gate startup ordering (Requirement 7.1)', () => {
   beforeEach(() => {
-    loadAccounts.mockReset().mockResolvedValue(undefined);
+    loadAccounts.mockReset().mockResolvedValue([]);
     encStatus.mockReset();
     encSetKey.mockReset();
     encUnlock.mockReset();
@@ -73,5 +74,15 @@ describe('Encryption_Gate startup ordering (Requirement 7.1)', () => {
 
     // enc_status ran strictly before accounts_load.
     expect(statusOrder).toBeLessThan(loadOrder);
+  });
+
+  it('populates the roster from the access-granting read', async () => {
+    const accounts = [{ id: 'startup', username: 'Startup', userId: '42', cookie: '' }];
+    loadAccounts.mockResolvedValue(accounts);
+    encStatus.mockResolvedValue({ mode: 'unlocked' });
+    await useEncryptionGateStore.getState().init();
+    expect(useAccountStore.getState().accounts).toEqual(accounts);
+    expect(useAccountStore.getState().loading).toBe(false);
+    expect(loadAccounts).toHaveBeenCalledTimes(1);
   });
 });
